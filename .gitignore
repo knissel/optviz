@@ -1,0 +1,5 @@
+.optviz.local.json
+.optviz.positions.json
+.env
+__pycache__/
+*.pyc

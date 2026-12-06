@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OptViz — Interactive Options & Greeks Visualizer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script defer src="js/math.js"></script>
+  <script defer src="js/strategies.js"></script>
+  <script defer src="js/charts.js"></script>
+  <script defer src="js/market.js"></script>
+  <script defer src="js/trades.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">Δ</div>
+        <div>
+          <h1>OptViz</h1>
+          <span class="brand-sub">Options &amp; Greeks Interactive Lab</span>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="control-group">
+          <label for="strategySelect" class="sr-only">Strategy</label>
+          <select id="strategySelect" class="select-input" title="Choose Option Strategy"></select>
+        </div>
+
+        <div class="segmented" role="group" aria-label="Contract multiplier">
+          <button id="btnPerContract" class="seg-btn active" type="button" title="1 contract = 100 shares">×100 Contract</button>
+          <button id="btnPerShare" class="seg-btn" type="button" title="Per single share">×1 Share</button>
+        </div>
+
+        <div class="segmented" role="group" aria-label="Entry pricing mode">
+          <button id="btnModeHold" class="seg-btn active" type="button" title="Keep entry premium locked while simulating moves in Stock, Time, and IV">Simulate Move</button>
+          <button id="btnModeLive" class="seg-btn" type="button" title="Recalculate entry premium live as you change Time or IV">Live Contract</button>
+        </div>
+
+        <button id="btnEnterTrade" class="btn-primary" type="button" title="Enter an option position you currently hold with what you paid for it">+ Enter My Trade</button>
+
+        <button id="btnDataSources" class="source-btn" type="button" title="Configure Alpaca SIP & OPRA real-time feed">
+          <span id="sourceStatusDot" class="status-dot"></span>
+          <span>Alpaca SIP</span>
+        </button>
+
+        <button id="btnTheme" class="icon-btn" type="button" title="Toggle Light / Dark Theme" aria-label="Toggle theme">
+          <span id="themeIcon">☀️</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Real-Time Ticker Lookup Bar -->
+    <section class="market-bar" aria-label="Live ticker lookup">
+      <form id="tickerForm" class="ticker-form" autocomplete="off">
+        <div class="ticker-input-wrap">
+          <span class="search-ico" aria-hidden="true">⌕</span>
+          <input id="tickerInput" type="text" placeholder="Ticker (e.g. SPY, NVDA, AAPL)" maxlength="10" spellcheck="false" />
+        </div>
+        <button id="btnLoadTicker" class="btn-primary" type="submit">Load Live</button>
+      </form>
+
+      <div class="quick-tickers">
+        <button type="button" class="chip-btn ticker-chip" data-ticker="SPY">SPY</button>
+        <button type="button" class="chip-btn ticker-chip" data-ticker="QQQ">QQQ</button>
+        <button type="button" class="chip-btn ticker-chip" data-ticker="NVDA">NVDA</button>
+        <button type="button" class="chip-btn ticker-chip" data-ticker="AAPL">AAPL</button>
+        <button type="button" class="chip-btn ticker-chip" data-ticker="TSLA">TSLA</button>
+      </div>
+
+      <div id="liveQuoteBadge" class="live-quote-badge hidden">
+        <strong id="lqSymbol" class="mono">SPY</strong>
+        <span id="lqPrice" class="mono lq-price">$0.00</span>
+        <span id="lqChange" class="mono lq-change">+0.00%</span>
+        <span id="lqProvider" class="badge neutral">Alpaca</span>
+      </div>
+
+      <div id="marketStatusMsg" class="market-status-msg">Enter a ticker to load live Alpaca SIP &amp; OPRA options</div>
+
+      <div class="market-bar-right">
+        <button id="btnToggleChain" class="btn-ghost hidden" type="button">
+          Options Chain <span id="chainCountBadge" class="pill-mini">0</span>
+        </button>
+        <button id="btnRefreshQuote" class="icon-btn sm hidden" type="button" title="Refresh live quote & chain">↻</button>
+        <select id="autoRefreshSelect" class="select-input sm hidden" title="Auto-refresh interval">
+          <option value="0">Auto: Off</option>
+          <option value="5">5s</option>
+          <option value="15">15s</option>
+          <option value="30">30s</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Guided Concept Scenarios Strip -->
+    <section class="scenario-strip" aria-label="Interactive concept scenarios">
+      <span class="strip-label">Explore a Concept:</span>
+      <div id="scenarioPills" class="scenario-pills"></div>
+    </section>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Left Control Sidebar -->
+      <aside class="sidebar">
+        <!-- Core Sliders Card -->
+        <section class="card controls-card">
+          <div class="card-header">
+            <h2>Market &amp; Contract Controls</h2>
+            <button id="btnResetAll" class="text-btn" type="button" title="Reset sliders to default">Reset</button>
+          </div>
+
+          <!-- Stock Price S -->
+          <div class="slider-block">
+            <div class="slider-row">
+              <label for="sliderS">Stock Price <span class="sym">(S)</span></label>
+              <div class="num-wrap">
+                <span class="prefix">$</span>
+                <input id="inputS" type="number" step="0.5" min="1" max="2000" value="100" />
+              </div>
+            </div>
+            <input id="sliderS" type="range" min="50" max="150" step="0.5" value="100" />
+            <div class="quick-row">
+              <button class="chip-btn" data-action="s-pct" data-val="-10">-10%</button>
+              <button class="chip-btn" data-action="s-pct" data-val="-5">-5%</button>
+              <button class="chip-btn" data-action="s-atm">At Strike</button>
+              <button class="chip-btn" data-action="s-pct" data-val="5">+5%</button>
+              <button class="chip-btn" data-action="s-pct" data-val="10">+10%</button>
+            </div>
+          </div>
+
+          <!-- Strike Price K -->
+          <div class="slider-block">
+            <div class="slider-row">
+              <label for="sliderK">Anchor Strike <span class="sym">(K)</span></label>
+              <div class="num-wrap">
+                <span class="prefix">$</span>
+                <input id="inputK" type="number" step="1" min="5" max="2000" value="100" />
+              </div>
+            </div>
+            <input id="sliderK" type="range" min="60" max="140" step="1" value="100" />
+            <div class="quick-row">
+              <button class="chip-btn" data-action="k-rel" data-val="-10">-$10</button>
+              <button class="chip-btn" data-action="k-rel" data-val="-5">-$5</button>
+              <button class="chip-btn" data-action="k-atm">ATM</button>
+              <button class="chip-btn" data-action="k-rel" data-val="5">+$5</button>
+              <button class="chip-btn" data-action="k-rel" data-val="10">+$10</button>
+            </div>
+          </div>
+
+          <!-- Days to Expiration -->
+          <div class="slider-block">
+            <div class="slider-row">
+              <label for="sliderDte">Days to Expiry <span class="sym">(DTE)</span></label>
+              <div class="dte-right">
+                <button id="btnPlayTime" class="play-btn" type="button" title="Animate time ticking down to expiration">▶ Play</button>
+                <div class="num-wrap sm">
+                  <input id="inputDte" type="number" step="1" min="0" max="365" value="45" />
+                  <span class="suffix">d</span>
+                </div>
+              </div>
+            </div>
+            <input id="sliderDte" type="range" min="0" max="365" step="1" value="45" />
+            <div id="simDateRow" class="sim-date-row">
+              <span id="simDateLabel" class="mono">Sim: Today</span>
+              <span id="simExpLabel" class="muted-mini">Exp: —</span>
+            </div>
+            <div class="quick-row">
+              <button class="chip-btn" data-action="dte" data-val="0">Expiry</button>
+              <button class="chip-btn" data-action="dte" data-val="3">3d</button>
+              <button class="chip-btn" data-action="dte" data-val="14">14d</button>
+              <button class="chip-btn" data-action="dte" data-val="45">45d</button>
+              <button class="chip-btn" data-action="dte" data-val="180">180d</button>
+            </div>
+          </div>
+
+          <!-- Implied Volatility IV -->
+          <div class="slider-block">
+            <div class="slider-row">
+              <label for="sliderIv" id="labelIv">Implied Volatility <span class="sym">(IV)</span></label>
+              <div class="num-wrap sm">
+                <input id="inputIv" type="number" step="1" min="1" max="250" value="32" />
+                <span class="suffix">%</span>
+              </div>
+            </div>
+            <input id="sliderIv" type="range" min="5" max="150" step="1" value="32" />
+            <div id="effIvBanner" class="eff-iv-banner hidden">
+              <span>Headline Effective IV:</span>
+              <strong id="effIvVal" class="mono c-vega">42.0%</strong>
+              <span id="effIvDelta" class="muted-mini">(+10.0% event)</span>
+            </div>
+            <div class="quick-row">
+              <button class="chip-btn" data-action="iv-delta" data-val="-20">IV Crush -20%</button>
+              <button class="chip-btn" data-action="iv-set" data-val="30">30%</button>
+              <button class="chip-btn" data-action="iv-delta" data-val="20">Vol Spike +20%</button>
+            </div>
+          </div>
+
+          <!-- Event / Earnings Variance Simulator -->
+          <div class="event-box">
+            <div class="event-header">
+              <label class="switch-label" for="chkEventMode">
+                <input id="chkEventMode" type="checkbox" />
+                <span>⚡ Event / Earnings Decay</span>
+              </label>
+              <span id="eventStatePill" class="badge neutral">Off</span>
+            </div>
+
+            <div id="eventControls" class="event-controls hidden">
+              <div class="quick-row event-presets">
+                <button class="chip-btn" type="button" data-event-preset="earnings">Earnings ±8%</button>
+                <button class="chip-btn" type="button" data-event-preset="fomc">FOMC / CPI ±3%</button>
+                <button class="chip-btn" type="button" data-event-preset="fda">FDA Binary ±20%</button>
+              </div>
+
+              <div class="slider-block compact">
+                <div class="slider-row">
+                  <label for="sliderEventDte">Event At <span class="sym">(DTE)</span></label>
+                  <div class="num-wrap sm">
+                    <input id="inputEventDte" type="number" step="1" min="1" max="360" value="15" />
+                    <span class="suffix">d</span>
+                  </div>
+                </div>
+                <input id="sliderEventDte" type="range" min="1" max="180" step="1" value="15" />
+              </div>
+
+              <div class="slider-block compact">
+                <div class="slider-row">
+                  <label for="sliderEventMove">Expected Move <span class="sym">(±1σ)</span></label>
+                  <div class="num-wrap sm">
+                    <input id="inputEventMove" type="number" step="0.5" min="0.5" max="40" value="8" />
+                    <span class="suffix">%</span>
+                  </div>
+                </div>
+                <input id="sliderEventMove" type="range" min="1" max="30" step="0.5" value="8" />
+              </div>
+
+              <div class="event-readout">
+                <div class="event-stat">
+                  <span class="muted">Event Cliff Drop</span>
+                  <strong id="eventCliffDrop" class="mono neg">-$0.00</strong>
+                </div>
+                <div class="event-stat">
+                  <span class="muted">Effective vs BS Θ</span>
+                  <strong id="eventThetaCompare" class="mono">-$0 / -$0</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Collapsible Rates & Dividends -->
+          <details class="advanced-box">
+            <summary>Interest Rate &amp; Dividend Yield <span class="muted-mini" id="ratesSummary">(r 4.5% · q 0.0%)</span></summary>
+            <div class="advanced-inner">
+              <div class="slider-block compact">
+                <div class="slider-row">
+                  <label for="sliderR">Risk-Free Rate <span class="sym">(r)</span></label>
+                  <div class="num-wrap sm">
+                    <input id="inputR" type="number" step="0.25" min="0" max="15" value="4.5" />
+                    <span class="suffix">%</span>
+                  </div>
+                </div>
+                <input id="sliderR" type="range" min="0" max="12" step="0.25" value="4.5" />
+              </div>
+
+              <div class="slider-block compact">
+                <div class="slider-row">
+                  <label for="sliderQ">Dividend Yield <span class="sym">(q)</span></label>
+                  <div class="num-wrap sm">
+                    <input id="inputQ" type="number" step="0.25" min="0" max="12" value="0" />
+                    <span class="suffix">%</span>
+                  </div>
+                </div>
+                <input id="sliderQ" type="range" min="0" max="10" step="0.25" value="0" />
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- Trade Entry Snapshot Card -->
+        <section class="card entry-card">
+          <div class="card-header">
+            <h2>Entry Baseline</h2>
+            <span id="entryBadge" class="badge neutral">Locked</span>
+          </div>
+          <p id="entryMeta" class="entry-meta">Entered @ S $100 · 45 DTE · 32% IV</p>
+          <div class="entry-cost-row">
+            <span class="muted">Entry Cost / Credit</span>
+            <strong id="entryCostVal" class="mono">$0.00</strong>
+          </div>
+          <div class="entry-actions">
+            <button id="btnLockEntry" class="btn-secondary" type="button" title="Snapshot current S, DTE, and IV as your new trade entry price">Lock Current as Entry</button>
+            <button id="btnSnapEntry" class="btn-ghost" type="button" title="Jump S, DTE, and IV back to your entry values">Return to Entry</button>
+          </div>
+        </section>
+
+        <!-- My Saved Trades Card -->
+        <section class="card trades-card">
+          <div class="card-header">
+            <h2>My Open Trades</h2>
+            <button id="btnOpenTradeModal2" class="text-btn" type="button">+ Enter Trade</button>
+          </div>
+          <div id="savedTradesList" class="saved-trades-list">
+            <p class="empty-trades">No saved trades yet. Click <strong>+ Enter My Trade</strong> to track what you paid &amp; simulate future value.</p>
+          </div>
+        </section>
+
+        <!-- Strategy Legs Builder Card -->
+        <section class="card legs-card">
+          <div class="card-header">
+            <h2>Position Legs</h2>
+            <span id="strategyBias" class="badge accent">Bullish</span>
+          </div>
+          <p id="strategySummary" class="strategy-desc"></p>
+          <div class="legs-col-hdr">
+            <span>Side</span>
+            <span>Type</span>
+            <span>Qty</span>
+            <span>Strike</span>
+            <span>Paid $</span>
+            <span></span>
+          </div>
+          <div id="legsList" class="legs-list"></div>
+          <div class="add-leg-row">
+            <button class="chip-btn" id="btnAddCall" type="button">+ Call</button>
+            <button class="chip-btn" id="btnAddPut" type="button">+ Put</button>
+            <button class="chip-btn" id="btnAddStock" type="button">+ 100 Shares</button>
+            <button class="chip-btn save-trade-chip" id="btnSaveCurrentTrade" type="button" title="Save this position and cost basis to My Open Trades">💾 Save Trade</button>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Right Analytical Workspace -->
+      <div class="main-col">
+        <!-- Collapsible Real-Time Options Chain Panel -->
+        <section id="chainPanel" class="card chain-panel hidden" aria-label="Real-time options chain">
+          <div class="chain-header">
+            <div class="chain-title-row">
+              <h2 id="chainPanelTitle">Live Options Chain</h2>
+              <span id="chainUpdatedAt" class="muted-mini"></span>
+              <span class="muted-mini">· Click Mid to load · + / − to add leg</span>
+            </div>
+            <div class="chain-actions">
+              <label class="toggle-pill">
+                <input id="chkNearAtm" type="checkbox" checked />
+                <span>Near ATM (±12)</span>
+              </label>
+              <button id="btnCloseChain" class="icon-btn sm" type="button" title="Hide chain">✕</button>
+            </div>
+          </div>
+
+          <div id="expPills" class="exp-pills"></div>
+
+          <div class="chain-table-wrap">
+            <table class="chain-table">
+              <thead>
+                <tr class="chain-super-hdr">
+                  <th colspan="6" class="calls-hdr">CALLS</th>
+                  <th class="strike-hdr">STRIKE</th>
+                  <th colspan="6" class="puts-hdr">PUTS</th>
+                </tr>
+                <tr>
+                  <th>Leg</th>
+                  <th>IV</th>
+                  <th>Δ</th>
+                  <th>Bid</th>
+                  <th>Ask</th>
+                  <th>Mid</th>
+                  <th class="strike-col">$</th>
+                  <th>Mid</th>
+                  <th>Bid</th>
+                  <th>Ask</th>
+                  <th>Δ</th>
+                  <th>IV</th>
+                  <th>Leg</th>
+                </tr>
+              </thead>
+              <tbody id="chainTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Top KPI Summary Bar -->
+        <section class="kpi-grid" aria-label="Live position metrics">
+          <div class="kpi-card">
+            <div class="kpi-label">Unrealized P&amp;L</div>
+            <div id="kpiPnl" class="kpi-value mono">$0.00</div>
+            <div id="kpiPnlSub" class="kpi-sub">0.0% return on cost</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label">Position Value <span id="moneynessBadge" class="pill-mini">ATM</span></div>
+            <div id="kpiValue" class="kpi-value mono">$0.00</div>
+            <div class="anatomy-bar-wrap" title="Intrinsic vs Extrinsic (Time) Value breakdown">
+              <div class="anatomy-bar">
+                <div id="barIntrinsic" class="bar-intrinsic" style="width:0%"></div>
+                <div id="barExtrinsic" class="bar-extrinsic" style="width:100%"></div>
+              </div>
+              <div id="kpiAnatomySub" class="kpi-sub">Intr $0.00 · Extr $0.00</div>
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label">Max Profit / Max Loss</div>
+            <div class="kpi-dual mono">
+              <span id="kpiMaxProfit" class="pos">Unlimited</span>
+              <span class="sep">/</span>
+              <span id="kpiMaxLoss" class="neg">-$0</span>
+            </div>
+            <div id="kpiBreakevens" class="kpi-sub">Breakeven: —</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label">Prob. of Profit &amp; 1σ Move</div>
+            <div id="kpiPop" class="kpi-value mono">0%</div>
+            <div id="kpiExpectedMove" class="kpi-sub">1σ move: ±$0.00</div>
+          </div>
+        </section>
+
+        <!-- Interactive Greeks Strip -->
+        <section class="greeks-grid" aria-label="Live Greeks">
+          <button class="greek-card active" data-greek="delta" type="button">
+            <div class="greek-top">
+              <span class="greek-name">Delta <span class="g-sym c-delta">Δ</span></span>
+              <span class="greek-tag">Direction</span>
+            </div>
+            <div id="gDelta" class="greek-val mono c-delta">+0.000</div>
+            <div id="gDeltaHint" class="greek-hint">+$0 per +$1 stock</div>
+          </button>
+
+          <button class="greek-card" data-greek="gamma" type="button">
+            <div class="greek-top">
+              <span class="greek-name">Gamma <span class="g-sym c-gamma">Γ</span></span>
+              <span class="greek-tag">Curvature</span>
+            </div>
+            <div id="gGamma" class="greek-val mono c-gamma">0.0000</div>
+            <div id="gGammaHint" class="greek-hint">Δ change per +$1</div>
+          </button>
+
+          <button class="greek-card" data-greek="theta" type="button">
+            <div class="greek-top">
+              <span class="greek-name">Theta <span class="g-sym c-theta">Θ</span></span>
+              <span class="greek-tag">Time Decay</span>
+            </div>
+            <div id="gTheta" class="greek-val mono c-theta">-$0.00</div>
+            <div id="gThetaHint" class="greek-hint">per calendar day</div>
+          </button>
+
+          <button class="greek-card" data-greek="vega" type="button">
+            <div class="greek-top">
+              <span class="greek-name">Vega <span class="g-sym c-vega">V</span></span>
+              <span class="greek-tag">Volatility</span>
+            </div>
+            <div id="gVega" class="greek-val mono c-vega">+$0.00</div>
+            <div id="gVegaHint" class="greek-hint">per +1% IV move</div>
+          </button>
+
+          <button class="greek-card" data-greek="rho" type="button">
+            <div class="greek-top">
+              <span class="greek-name">Rho <span class="g-sym c-rho">ρ</span></span>
+              <span class="greek-tag">Rates</span>
+            </div>
+            <div id="gRho" class="greek-val mono c-rho">+$0.00</div>
+            <div id="gRhoHint" class="greek-hint">per +1% rate move</div>
+          </button>
+        </section>
+
+        <!-- Primary Payoff & Live Value Chart -->
+        <section class="card chart-card hero-chart-card">
+          <div class="chart-toolbar">
+            <div class="chart-title-group">
+              <h2>Payoff &amp; Live Value Curve</h2>
+              <span class="chart-hint">Drag across chart to scrub Stock Price</span>
+            </div>
+            <div class="toolbar-right">
+              <label class="toggle-pill" title="Show ghost curves at 50% and 15% remaining DTE">
+                <input id="chkTimeSlices" type="checkbox" checked />
+                <span>Time Slices</span>
+              </label>
+              <label class="toggle-pill" title="Show log-normal 1σ expected move distribution">
+                <input id="chkProbBell" type="checkbox" checked />
+                <span>1σ Prob Bell</span>
+              </label>
+              <div class="segmented sm">
+                <button id="btnPayoffPnl" class="seg-btn active" type="button">P&amp;L ($)</button>
+                <button id="btnPayoffVal" class="seg-btn" type="button">Value ($)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="canvas-wrap hero-wrap">
+            <canvas id="payoffCanvas"></canvas>
+          </div>
+
+          <div class="legend-row">
+            <span><i class="dot profit"></i>Live Curve (Today)</span>
+            <span><i class="dash expiry"></i>At Expiration (0 DTE)</span>
+            <span><i class="dash ghost1"></i>50% &amp; 15% DTE Slices</span>
+            <span><i class="diamond be"></i>Breakeven</span>
+            <span><i class="dot strike"></i>Strike (K)</span>
+            <span><i class="swatch prob"></i>1σ Expected Move</span>
+          </div>
+        </section>
+
+        <!-- Bottom Split Visualizations: Greeks Explorer + Time/IV/Heatmap Lab -->
+        <div class="split-charts">
+          <!-- Greeks Explorer -->
+          <section class="card chart-card">
+            <div class="chart-toolbar">
+              <h2>Greeks vs. Stock Price</h2>
+              <div class="tab-pills" id="greekTabs">
+                <button class="tab-btn active" data-greek-tab="all" type="button">All 4</button>
+                <button class="tab-btn" data-greek-tab="delta" type="button">Δ</button>
+                <button class="tab-btn" data-greek-tab="gamma" type="button">Γ</button>
+                <button class="tab-btn" data-greek-tab="theta" type="button">Θ</button>
+                <button class="tab-btn" data-greek-tab="vega" type="button">V</button>
+                <button class="tab-btn" data-greek-tab="rho" type="button">ρ</button>
+              </div>
+            </div>
+            <div class="canvas-wrap sub-wrap">
+              <canvas id="greekCanvas"></canvas>
+            </div>
+            <div class="second-order-bar">
+              <span>2nd-Order Insight:</span>
+              <span title="Vanna: How much Delta shifts per +1% IV increase">Vanna (∂Δ/∂IV): <strong id="gVanna" class="mono">0.0000</strong></span>
+              <span title="Charm: How much Delta shifts as 1 day passes">Charm (∂Δ/∂day): <strong id="gCharm" class="mono">0.0000</strong></span>
+            </div>
+          </section>
+
+          <!-- Time / IV / Heatmap Lab -->
+          <section class="card chart-card">
+            <div class="chart-toolbar">
+              <h2>Time, IV &amp; Scenario Matrix</h2>
+              <div class="tab-pills" id="labTabs">
+                <button class="tab-btn active" data-lab-tab="time" type="button">Time Decay</button>
+                <button class="tab-btn" data-lab-tab="iv" type="button">IV Impact</button>
+                <button class="tab-btn" data-lab-tab="heatmap_time" type="button">S × Time</button>
+                <button class="tab-btn" data-lab-tab="heatmap_iv" type="button">S × IV</button>
+              </div>
+            </div>
+            <div id="labCanvasWrap" class="canvas-wrap sub-wrap">
+              <canvas id="labCanvas"></canvas>
+            </div>
+            <div id="heatmapWrap" class="heatmap-wrap hidden" title="Click any cell to jump to that Stock Price and DTE/IV"></div>
+          </section>
+        </div>
+
+        <!-- Live Plain-English Insights Box -->
+        <section class="card explainer-card" aria-live="polite">
+          <div class="explainer-header">
+            <span class="explainer-icon">💡</span>
+            <h2>Live Intuition — What’s Driving This Option Right Now</h2>
+          </div>
+          <div id="explainerBody" class="explainer-body"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Alpaca Settings Modal -->
+  <div id="sourcesModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sourcesModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="sourcesModalTitle">Alpaca Market Data Settings</h2>
+          <p id="sourcesModalSub" class="modal-sub">Connect your Alpaca SIP &amp; OPRA subscription. Keys stay private on your device (never sent to any third-party server).</p>
+        </div>
+        <button id="btnCloseModal" class="icon-btn sm" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="provider-section">
+          <div class="provider-title">
+            <h3>Alpaca Market Data</h3>
+            <span id="statusAlpaca" class="badge neutral">Not tested</span>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label for="cfgAlpacaKey">API Key ID</label>
+              <input id="cfgAlpacaKey" type="text" class="text-input mono" placeholder="PK..." autocomplete="off" />
+            </div>
+            <div class="form-field">
+              <label for="cfgAlpacaSecret">API Secret Key</label>
+              <input id="cfgAlpacaSecret" type="password" class="text-input mono" placeholder="Leave blank to keep saved" autocomplete="off" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label for="cfgAlpacaStockFeed">Stock Feed</label>
+              <select id="cfgAlpacaStockFeed" class="select-input full">
+                <option value="sip">SIP (Full Market Real-Time)</option>
+                <option value="iex">IEX (Free Real-Time)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="cfgAlpacaOptFeed">Options Feed</label>
+              <select id="cfgAlpacaOptFeed" class="select-input full">
+                <option value="opra">OPRA (Live Quotes &amp; Greeks)</option>
+                <option value="indicative">Indicative (Free Tier)</option>
+              </select>
+            </div>
+          </div>
+          <p class="field-hint">Credentials can also be provided via <code>APCA_API_KEY_ID</code> and <code>APCA_API_SECRET_KEY</code> environment variables or a local <code>.env</code> file.</p>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <div class="modal-footer-right">
+          <button id="btnTestSources" class="btn-ghost" type="button">Test Connection</button>
+          <button id="btnClearKeys" class="btn-ghost" type="button" title="Remove saved Alpaca keys from this device">Clear Keys</button>
+        </div>
+        <div class="modal-footer-right">
+          <button id="btnCancelModal" class="btn-ghost" type="button">Cancel</button>
+          <button id="btnSaveSources" class="btn-primary" type="button">Save Settings</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Enter My Current Option Trade Modal -->
+  <div id="tradeModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tradeModalTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="tradeModalTitle">Enter My Current Position</h2>
+          <p class="modal-sub">Enter the option(s) you currently hold, what you paid per share, and expiration date — then slide Stock Price, Future Date, and IV to see what they’ll be worth.</p>
+        </div>
+        <button id="btnCloseTradeModal" class="icon-btn sm" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="trade-top-grid">
+          <div class="form-field">
+            <label for="tmTicker">Ticker Symbol</label>
+            <div class="inline-fetch">
+              <input id="tmTicker" type="text" class="text-input mono uppercase" placeholder="e.g. NVDA, SPY, AAPL" maxlength="10" autocomplete="off" />
+              <button id="btnTmFetch" class="btn-secondary" type="button" title="Pull live spot price & contract IV from Alpaca SIP/OPRA">Fetch Live</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="tmName">Trade Label (optional)</label>
+            <input id="tmName" type="text" class="text-input" placeholder="Auto-generated if blank" maxlength="48" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="tmSpot">Current Stock Price ($)</label>
+            <input id="tmSpot" type="number" step="0.01" min="0.01" class="text-input mono" value="100" />
+          </div>
+          <div class="form-field">
+            <label for="tmIv">Current Implied Volatility (%)</label>
+            <input id="tmIv" type="number" step="0.5" min="1" max="300" class="text-input mono" value="35" />
+          </div>
+        </div>
+
+        <div id="tmFetchStatus" class="field-hint">Tip: Type a ticker and click <strong>Fetch Live</strong> to auto-fill current Alpaca SIP stock price &amp; live OPRA IV.</div>
+
+        <div class="provider-section">
+          <div class="provider-title">
+            <h3>My Position Leg(s)</h3>
+            <button id="btnTmAddLeg" class="chip-btn" type="button">+ Add Leg</button>
+          </div>
+          <div class="tm-legs-hdr">
+            <span>Action</span>
+            <span>Type</span>
+            <span>Qty</span>
+            <span>Strike ($)</span>
+            <span>Expiration</span>
+            <span>Paid ($/sh)</span>
+            <span></span>
+          </div>
+          <div id="tmLegsContainer" class="tm-legs-container"></div>
+          <div id="tmCostSummary" class="tm-cost-summary mono">Total Cost Basis: $0.00</div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <label class="toggle-pill">
+          <input id="chkTmSaveList" type="checkbox" checked />
+          <span>Save to My Open Trades</span>
+        </label>
+        <div class="modal-footer-right">
+          <button id="btnCancelTradeModal" class="btn-ghost" type="button">Cancel</button>
+          <button id="btnSubmitTrade" class="btn-primary" type="button">Load &amp; Simulate Future Value</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
