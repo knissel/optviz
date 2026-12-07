@@ -1751,3 +1751,44 @@ input[type="range"]::-moz-range-thumb {
   .tm-legs-hdr { display: none; }
   .tm-leg-row { grid-template-columns: 1fr 1fr 1fr; }
 }
+
+/* =========================================================================
+   INTERACTIVE 3D SURFACE EXPLORER
+   ========================================================================= */
+
+.jump-3d-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+  border-color: rgba(167, 139, 250, 0.40);
+  color: var(--violet);
+  background: rgba(167, 139, 250, 0.10);
+}
+.jump-3d-btn:hover {
+  background: rgba(167, 139, 250, 0.22);
+  border-color: var(--violet);
+  color: var(--text);
+}
+
+.surface3d-wrap {
+  height: 410px;
+  cursor: grab;
+  touch-action: none;
+}
+.surface3d-wrap:active {
+  cursor: grabbing;
+}
+
+.surface3d-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.spin-btn.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-color: var(--accent);
+}

@@ -20,6 +20,8 @@
     showProbBell: true,
     activeGreek: 'all', // 'all' | 'delta' | 'gamma' | 'theta' | 'vega' | 'rho'
     activeLab: 'time', // 'time' | 'iv' | 'heatmap_time' | 'heatmap_iv'
+    surfaceMetric: 'pnl', // 'pnl' | 'value' | 'delta' | 'gamma' | 'theta' | 'vega'
+    surfaceYAxis: 'time', // 'time' | 'iv'
 
     // Live simulation parameters
     S: 100,
@@ -631,6 +633,10 @@
     } else {
       labMeta = Charts.renderLabLineChart($('labCanvas'), state, labHoverX);
     }
+
+    if (global.OptViz.Surface3D && $('surface3dCanvas')) {
+      global.OptViz.Surface3D.render($('surface3dCanvas'), state);
+    }
   }
 
   function renderAll() {
@@ -1078,6 +1084,53 @@
       if (resizeRaf) cancelAnimationFrame(resizeRaf);
       resizeRaf = requestAnimationFrame(renderCharts);
     });
+
+    // Interactive 3D Surface Explorer controls
+    if (global.OptViz.Surface3D && $('surface3dCanvas')) {
+      const ctrl3d = global.OptViz.Surface3D.bind(
+        $('surface3dCanvas'),
+        () => state,
+        () => global.OptViz.Surface3D.render($('surface3dCanvas'), state)
+      );
+
+      document.querySelectorAll('[data-3d-metric]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.surfaceMetric = btn.dataset['3dMetric'];
+          document.querySelectorAll('[data-3d-metric]').forEach((b) => {
+            b.classList.toggle('active', b === btn);
+          });
+          global.OptViz.Surface3D.render($('surface3dCanvas'), state);
+        });
+      });
+
+      $('btn3dAxisTime').addEventListener('click', () => {
+        state.surfaceYAxis = 'time';
+        $('btn3dAxisTime').classList.add('active');
+        $('btn3dAxisIv').classList.remove('active');
+        global.OptViz.Surface3D.render($('surface3dCanvas'), state);
+      });
+      $('btn3dAxisIv').addEventListener('click', () => {
+        state.surfaceYAxis = 'iv';
+        $('btn3dAxisIv').classList.add('active');
+        $('btn3dAxisTime').classList.remove('active');
+        global.OptViz.Surface3D.render($('surface3dCanvas'), state);
+      });
+
+      document.querySelectorAll('[data-3d-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => ctrl3d.setPreset(btn.dataset['3dPreset']));
+      });
+
+      $('btn3dSpin').addEventListener('click', () => {
+        const spinning = ctrl3d.toggleSpin();
+        $('btn3dSpin').classList.toggle('active', spinning);
+      });
+    }
+
+    if ($('btnJump3d') && $('surface3dCard')) {
+      $('btnJump3d').addEventListener('click', () => {
+        $('surface3dCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
   }
 
   function updateSimDateReadout() {

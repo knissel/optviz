@@ -11,6 +11,7 @@
   <script defer src="js/math.js"></script>
   <script defer src="js/strategies.js"></script>
   <script defer src="js/charts.js"></script>
+  <script defer src="js/surface3d.js"></script>
   <script defer src="js/market.js"></script>
   <script defer src="js/trades.js"></script>
   <script defer src="js/app.js"></script>
@@ -42,6 +43,8 @@
           <button id="btnModeHold" class="seg-btn active" type="button" title="Keep entry premium locked while simulating moves in Stock, Time, and IV">Simulate Move</button>
           <button id="btnModeLive" class="seg-btn" type="button" title="Recalculate entry premium live as you change Time or IV">Live Contract</button>
         </div>
+
+        <button id="btnJump3d" class="chip-btn jump-3d-btn" type="button" title="Jump to Interactive 3D Surface Explorer">🧊 3D Surface</button>
 
         <button id="btnEnterTrade" class="btn-primary" type="button" title="Enter an option position you currently hold with what you paid for it">+ Enter My Trade</button>
 
@@ -548,6 +551,46 @@
             <div id="heatmapWrap" class="heatmap-wrap hidden" title="Click any cell to jump to that Stock Price and DTE/IV"></div>
           </section>
         </div>
+
+        <!-- Interactive 3D Surface Explorer -->
+        <section id="surface3dCard" class="card chart-card surface3d-card">
+          <div class="chart-toolbar">
+            <div class="chart-title-group">
+              <h2>Interactive 3D Options &amp; Greeks Surface</h2>
+              <span class="chart-hint">Drag to rotate · Scroll to zoom · Hover to inspect</span>
+            </div>
+            <div class="toolbar-right">
+              <div class="tab-pills" id="surface3dMetricTabs" title="Choose 3D vertical Z-axis metric">
+                <button class="tab-btn active" data-3d-metric="pnl" type="button">P&amp;L</button>
+                <button class="tab-btn" data-3d-metric="value" type="button">Value</button>
+                <button class="tab-btn" data-3d-metric="delta" type="button">Δ Delta</button>
+                <button class="tab-btn" data-3d-metric="gamma" type="button">Γ Gamma</button>
+                <button class="tab-btn" data-3d-metric="theta" type="button">Θ Theta</button>
+                <button class="tab-btn" data-3d-metric="vega" type="button">V Vega</button>
+              </div>
+              <div class="segmented sm" title="Choose 3D depth axis">
+                <button id="btn3dAxisTime" class="seg-btn active" type="button">× Time</button>
+                <button id="btn3dAxisIv" class="seg-btn" type="button">× IV</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="canvas-wrap surface3d-wrap">
+            <canvas id="surface3dCanvas"></canvas>
+          </div>
+
+          <div class="surface3d-footer">
+            <div class="quick-row" style="margin-top:0">
+              <span class="muted-mini" style="align-self:center;margin-right:4px">Camera:</span>
+              <button class="chip-btn" type="button" data-3d-preset="iso">Isometric</button>
+              <button class="chip-btn" type="button" data-3d-preset="payoff">Payoff View</button>
+              <button class="chip-btn" type="button" data-3d-preset="decay">Decay View</button>
+              <button class="chip-btn" type="button" data-3d-preset="top">Top Contour</button>
+              <button id="btn3dSpin" class="chip-btn spin-btn" type="button">⟳ Auto-Spin</button>
+            </div>
+            <span class="muted-mini">Tip: Try <strong>Γ Gamma</strong> to see the expiry shark-fin, or turn on <strong>⚡ Event Decay</strong> for a 3D waterfall cliff!</span>
+          </div>
+        </section>
 
         <!-- Live Plain-English Insights Box -->
         <section class="card explainer-card" aria-live="polite">

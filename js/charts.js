@@ -1290,12 +1290,11 @@
       }
     }
 
-    // Current marker pill (shift down slightly if near Event pill to avoid overlap)
+    // Current marker pill (place neatly inside top edge when Event Mode legend occupies the top strip)
     const curLabel = isTime
       ? 'Now: ' + Math.round(state.dte) + 'd' + (hasEvent ? ` (${(curSigma * 100).toFixed(0)}% IV)` : '')
       : 'Now: ' + state.iv.toFixed(0) + '% IV';
-    const curPillY =
-      hasEvent && Math.abs(xToPx(state.event.dte) - curPx) < 125 ? pad.top + 13 : pad.top - 12;
+    const curPillY = hasEvent ? pad.top + 13 : pad.top - 12;
     drawPill(
       ctx,
       curLabel,
