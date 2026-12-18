@@ -11,6 +11,7 @@
 
   const state = {
     theme: 'dark',
+    mainView: 'analyzer', // 'analyzer' | 'grid'
     strategyId: 'long_call',
     activeScenarioId: null,
     perContract: true,
@@ -724,7 +725,12 @@
       document.documentElement.setAttribute('data-theme', state.theme);
       $('themeIcon').textContent = state.theme === 'dark' ? '☀️' : '🌙';
       renderAll();
+      if (global.OptViz.StrikeGrid) global.OptViz.StrikeGrid.refresh();
     });
+
+    // Main View Switcher: Analyzer vs Multi-Strike Performance Grid
+    $('btnViewAnalyzer').addEventListener('click', () => setMainView('analyzer'));
+    $('btnViewGrid').addEventListener('click', () => setMainView('grid'));
 
     // Sliders & numeric inputs
     const bindPair = (sliderId, inputId, onChange) => {
@@ -1128,8 +1134,28 @@
 
     if ($('btnJump3d') && $('surface3dCard')) {
       $('btnJump3d').addEventListener('click', () => {
-        $('surface3dCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (state.mainView !== 'analyzer') setMainView('analyzer');
+        setTimeout(() => {
+          $('surface3dCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 40);
       });
+    }
+  }
+
+  function setMainView(view) {
+    state.mainView = view === 'grid' ? 'grid' : 'analyzer';
+    const isGrid = state.mainView === 'grid';
+    $('btnViewAnalyzer').classList.toggle('active', !isGrid);
+    $('btnViewGrid').classList.toggle('active', isGrid);
+    $('analyzerView').classList.toggle('hidden', isGrid);
+    $('scenarioStrip').classList.toggle('hidden', isGrid);
+    $('strikeGridView').classList.toggle('hidden', !isGrid);
+
+    if (isGrid && global.OptViz.StrikeGrid) {
+      global.OptViz.StrikeGrid.onViewActivated();
+    } else {
+      if (global.OptViz.StrikeGrid) global.OptViz.StrikeGrid.onViewDeactivated();
+      requestAnimationFrame(renderCharts);
     }
   }
 
@@ -1181,6 +1207,9 @@
     const marketReady = global.OptViz.Market
       ? Promise.resolve(global.OptViz.Market.init())
       : Promise.resolve();
+    if (global.OptViz.StrikeGrid) {
+      global.OptViz.StrikeGrid.init();
+    }
     if (global.OptViz.Trades) {
       marketReady.finally(() => global.OptViz.Trades.init());
     }
@@ -1378,6 +1407,7 @@
   global.OptViz = global.OptViz || {};
   global.OptViz.App = {
     getState: () => state,
+    setMainView,
     loadMyCustomPosition,
     loadLiveContract,
     addLiveLeg,

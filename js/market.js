@@ -361,6 +361,173 @@
     };
   }
 
+  async function directAlpacaHistory(symbol, timeframeKey = '5D', expiration = null, strikeCount = 7) {
+    const sym = symbol.trim().toUpperCase();
+    const cfg = loadLocalBrowserConfig();
+    const chain = await directAlpacaChain(sym, expiration);
+    const spot = chain.spot;
+
+    const tfMap = {
+      '1D': { barTf: '5Min', lookbackDays: 6, keepSessions: 1 },
+      '5D': { barTf: '30Min', lookbackDays: 12, keepSessions: 5 },
+      '1M': { barTf: '1Hour', lookbackDays: 36, keepSessions: 22 },
+      '3M': { barTf: '1Day', lookbackDays: 100, keepSessions: 66 },
+    };
+    const tfCfg = tfMap[timeframeKey.toUpperCase()] || tfMap['5D'];
+
+    const now = new Date();
+    const startDt = new Date(now.getTime() - tfCfg.lookbackDays * 24 * 60 * 60 * 1000);
+    const startIso = startDt.toISOString();
+    const endIso = now.toISOString();
+
+    // 1. Underlying stock bars
+    const feeds = [cfg.alpacaStockFeed];
+    if (!feeds.includes('iex')) feeds.push('iex');
+    let stockBars = [];
+    let usedFeed = feeds[0];
+    let lastErr = null;
+
+    for (const feed of feeds) {
+      const qs = new URLSearchParams({
+        timeframe: tfCfg.barTf,
+        start: startIso,
+        end: endIso,
+        feed,
+        adjustment: 'raw',
+        limit: '1000',
+        sort: 'desc',
+      });
+      const url = `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(sym)}/bars?${qs.toString()}`;
+      try {
+        const data = await directAlpacaJson(url);
+        const bars = (data && data.bars) || [];
+        if (bars.length > 0) {
+          stockBars = bars.slice().reverse();
+          usedFeed = feed;
+          break;
+        }
+      } catch (err) {
+        lastErr = err;
+        const msg = err.message.toLowerCase();
+        if (msg.includes('403') || msg.includes('422') || msg.includes('subscription')) continue;
+        throw err;
+      }
+    }
+
+    if (!stockBars.length) {
+      throw new Error(lastErr ? lastErr.message : `No historical stock bars returned for ${sym} (${timeframeKey})`);
+    }
+
+    if (timeframeKey.toUpperCase() === '1D' || timeframeKey.toUpperCase() === '5D') {
+      const dates = Array.from(new Set(stockBars.map((b) => String(b.t || '').slice(0, 10)))).sort();
+      const keep = new Set(dates.slice(-tfCfg.keepSessions));
+      stockBars = stockBars.filter((b) => keep.has(String(b.t || '').slice(0, 10)));
+    }
+
+    if (stockBars.length > 160) {
+      const step = Math.max(1, Math.floor(stockBars.length / 140));
+      const sampled = [];
+      for (let i = 0; i < stockBars.length; i += step) sampled.push(stockBars[i]);
+      if (sampled[sampled.length - 1] !== stockBars[stockBars.length - 1]) {
+        sampled.push(stockBars[stockBars.length - 1]);
+      }
+      stockBars = sampled;
+    }
+
+    // 2. Pick N strikes closest to spot
+    const byStrike = new Map();
+    (chain.contracts || []).forEach((c) => {
+      if (!byStrike.has(c.strike)) byStrike.set(c.strike, { strike: c.strike, call: null, put: null });
+      const row = byStrike.get(c.strike);
+      if (c.right === 'call') row.call = c;
+      else row.put = c;
+    });
+
+    let allStrikes = Array.from(byStrike.keys()).sort((a, b) => a - b);
+    const nStrikes = Math.max(3, Math.min(11, strikeCount));
+    if (allStrikes.length > nStrikes) {
+      allStrikes = [...allStrikes].sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot)).slice(0, nStrikes).sort((a, b) => a - b);
+    }
+
+    const occSyms = [];
+    allStrikes.forEach((k) => {
+      const r = byStrike.get(k);
+      if (r.call) occSyms.push(r.call.symbol);
+      if (r.put) occSyms.push(r.put.symbol);
+    });
+
+    // 3. Bulk-fetch historical option bars
+    const optBarsMap = {};
+    if (occSyms.length && stockBars.length) {
+      try {
+        let pageToken = null;
+        for (let p = 0; p < 3; p++) {
+          const qs = new URLSearchParams({
+            symbols: occSyms.join(','),
+            timeframe: tfCfg.barTf,
+            start: stockBars[0].t,
+            end: stockBars[stockBars.length - 1].t,
+            limit: '10000',
+            sort: 'asc',
+          });
+          if (pageToken) qs.set('page_token', pageToken);
+          const url = `https://data.alpaca.markets/v1beta1/options/bars?${qs.toString()}`;
+          const odata = await directAlpacaJson(url);
+          if (!odata || typeof odata !== 'object') break;
+          for (const [osym, obars] of Object.entries(odata.bars || {})) {
+            if (!optBarsMap[osym]) optBarsMap[osym] = [];
+            optBarsMap[osym].push(...(obars || []));
+          }
+          pageToken = odata.next_page_token;
+          if (!pageToken) break;
+        }
+      } catch (_) {}
+    }
+
+    const strikes = allStrikes.map((k) => {
+      const r = byStrike.get(k);
+      return {
+        strike: k,
+        call: r.call
+          ? {
+              ...r.call,
+              bars: (optBarsMap[r.call.symbol] || []).map((b) => ({ t: b.t, c: b.c, v: b.v || 0 })),
+            }
+          : null,
+        put: r.put
+          ? {
+              ...r.put,
+              bars: (optBarsMap[r.put.symbol] || []).map((b) => ({ t: b.t, c: b.c, v: b.v || 0 })),
+            }
+          : null,
+      };
+    });
+
+    return {
+      provider: 'alpaca',
+      feed: usedFeed,
+      optionsFeed: chain.optionsFeed || cfg.alpacaOptionsFeed,
+      symbol: sym,
+      spot,
+      prevClose: chain.prevClose,
+      change: chain.change || 0,
+      changePct: chain.changePct || 0,
+      timeframe: timeframeKey.toUpperCase(),
+      barTimeframe: tfCfg.barTf,
+      expirations: chain.expirations || [],
+      selectedExpiration: chain.selectedExpiration,
+      stockBars: stockBars.map((b) => ({
+        t: b.t,
+        o: b.o != null ? b.o : b.c,
+        h: b.h != null ? b.h : b.c,
+        l: b.l != null ? b.l : b.c,
+        c: b.c,
+        v: b.v || 0,
+      })),
+      strikes,
+    };
+  }
+
   async function directTestAlpaca() {
     const cfg = loadLocalBrowserConfig();
     if (!cfg.alpacaKey || !cfg.alpacaSecret) {
@@ -416,6 +583,19 @@
       return proxyFetch('/api/chain?' + qs.toString());
     }
     return directAlpacaChain(symbol, expiration);
+  }
+
+  async function fetchHistory(symbol, timeframe = '5D', expiration = null, strikes = 7) {
+    if (marketState.mode === 'proxy') {
+      const qs = new URLSearchParams({
+        symbol: symbol.trim().toUpperCase(),
+        timeframe: timeframe.toUpperCase(),
+        strikes: String(strikes),
+      });
+      if (expiration) qs.set('expiration', expiration);
+      return proxyFetch('/api/history?' + qs.toString());
+    }
+    return directAlpacaHistory(symbol, timeframe, expiration, strikes);
   }
 
   async function saveConfig(payload) {
@@ -890,6 +1070,11 @@
       } else {
         setStatus(`Loaded ${data.symbol} ${data.selectedExpiration} chain (${data.contracts.length} contracts)`, 'ok');
       }
+
+      // If user is currently viewing the Multi-Strike Performance Grid, sync live history automatically!
+      if (global.OptViz.StrikeGrid && global.OptViz.StrikeGrid.isActive()) {
+        global.OptViz.StrikeGrid.loadLiveSymbol(data.symbol, data.selectedExpiration);
+      }
     } catch (err) {
       setStatus(err.message, 'error');
       if (err.message.toLowerCase().includes('not entered') || err.message.toLowerCase().includes('not configured')) {
@@ -997,6 +1182,9 @@
     loadTicker,
     fetchChain,
     fetchQuote,
+    fetchHistory,
+    getSymbol: () => marketState.symbol,
+    getConfig: () => marketState.config,
     getMode: () => marketState.mode,
     openSourcesModal,
   };

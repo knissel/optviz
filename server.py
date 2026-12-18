@@ -396,6 +396,186 @@ def alpaca_get_chain(symbol: str, cfg: dict[str, Any], expiration: str | None = 
     }
 
 
+def alpaca_get_history(
+    symbol: str,
+    cfg: dict[str, Any],
+    timeframe_key: str = "5D",
+    expiration: str | None = None,
+    strike_count: int = 7,
+) -> dict[str, Any]:
+    """Fetch aligned historical stock bars (SIP/IEX) + bulk OPRA option bars for N strikes around ATM."""
+    sym = symbol.upper().strip()
+    headers = alpaca_headers(cfg)
+    chain = alpaca_get_chain(sym, cfg, expiration)
+    spot = chain["spot"]
+
+    tf_map = {
+        "1D": ("5Min", 6, 1),
+        "5D": ("30Min", 12, 5),
+        "1M": ("1Hour", 36, 22),
+        "3M": ("1Day", 100, 66),
+    }
+    bar_tf, lookback_days, keep_sessions = tf_map.get(timeframe_key.upper(), ("30Min", 12, 5))
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    start_dt = now_utc - datetime.timedelta(days=lookback_days)
+    start_iso = start_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 1. Fetch underlying stock historical bars (SIP with IEX fallback)
+    feeds = [cfg["alpacaStockFeed"]]
+    if "iex" not in feeds:
+        feeds.append("iex")
+
+    stock_bars: list[dict[str, Any]] = []
+    used_feed = feeds[0]
+    last_err = None
+    for feed in feeds:
+        qs = urllib.parse.urlencode({
+            "timeframe": bar_tf,
+            "start": start_iso,
+            "end": end_iso,
+            "feed": feed,
+            "adjustment": "raw",
+            "limit": "1000",
+            "sort": "desc",
+        })
+        url = f"https://data.alpaca.markets/v2/stocks/{urllib.parse.quote(sym)}/bars?{qs}"
+        try:
+            data = http_get_json(url, headers=headers, timeout=10.0)
+            bars = (data or {}).get("bars") or []
+            if bars:
+                stock_bars = list(reversed(bars))
+                used_feed = feed
+                break
+        except Exception as e:
+            last_err = e
+            if "403" in str(e) or "422" in str(e) or "subscription" in str(e).lower():
+                continue
+            raise
+
+    if not stock_bars:
+        raise RuntimeError(str(last_err or f"No historical stock bars returned for {sym} ({timeframe_key})"))
+
+    # Filter to regular market session / last N distinct trading dates
+    if timeframe_key.upper() in ("1D", "5D"):
+        dates = sorted({str(b.get("t", ""))[:10] for b in stock_bars if b.get("t")})
+        keep_dates = set(dates[-keep_sessions:])
+        stock_bars = [b for b in stock_bars if str(b.get("t", ""))[:10] in keep_dates]
+
+    # Downsample slightly if > 160 bars so rendering stays ultra-snappy
+    if len(stock_bars) > 160:
+        step = max(1, len(stock_bars) // 140)
+        stock_bars = stock_bars[::step] + ([stock_bars[-1]] if (len(stock_bars) - 1) % step != 0 else [])
+
+    # 2. Pick N strikes closest to current spot from the chain
+    by_strike: dict[float, dict[str, Any]] = {}
+    for c in chain.get("contracts") or []:
+        k = float(c["strike"])
+        if k not in by_strike:
+            by_strike[k] = {"strike": k, "call": None, "put": None}
+        if c["right"] == "call":
+            by_strike[k]["call"] = c
+        else:
+            by_strike[k]["put"] = c
+
+    all_strikes = sorted(by_strike.keys())
+    strike_count = max(3, min(11, int(strike_count)))
+    if len(all_strikes) > strike_count:
+        all_strikes.sort(key=lambda k: abs(k - spot))
+        chosen_strikes = sorted(all_strikes[:strike_count])
+    else:
+        chosen_strikes = all_strikes
+
+    occ_symbols: list[str] = []
+    for k in chosen_strikes:
+        if by_strike[k]["call"]:
+            occ_symbols.append(by_strike[k]["call"]["symbol"])
+        if by_strike[k]["put"]:
+            occ_symbols.append(by_strike[k]["put"]["symbol"])
+
+    # 3. Bulk-fetch historical option bars for all chosen Call + Put contracts in 1 call
+    option_bars_map: dict[str, list[dict[str, Any]]] = {}
+    if occ_symbols and stock_bars:
+        bar_start = stock_bars[0]["t"]
+        bar_end = stock_bars[-1]["t"]
+        try:
+            page_token = None
+            for _ in range(3):
+                qparams: dict[str, str] = {
+                    "symbols": ",".join(occ_symbols),
+                    "timeframe": bar_tf,
+                    "start": bar_start,
+                    "end": bar_end,
+                    "limit": "10000",
+                    "sort": "asc",
+                }
+                if page_token:
+                    qparams["page_token"] = page_token
+                url = "https://data.alpaca.markets/v1beta1/options/bars?" + urllib.parse.urlencode(qparams)
+                odata = http_get_json(url, headers=headers, timeout=12.0)
+                if not isinstance(odata, dict):
+                    break
+                for osym, obars in (odata.get("bars") or {}).items():
+                    option_bars_map.setdefault(osym, []).extend(obars or [])
+                page_token = odata.get("next_page_token")
+                if not page_token:
+                    break
+        except Exception:
+            # Graceful fallback: frontend can still render BS marks along real stock bars
+            pass
+
+    strikes_payload = []
+    for k in chosen_strikes:
+        entry = by_strike[k]
+        call_c = entry["call"]
+        put_c = entry["put"]
+        strikes_payload.append({
+            "strike": k,
+            "call": {
+                **call_c,
+                "bars": [
+                    {"t": b["t"], "c": b["c"], "v": b.get("v", 0)}
+                    for b in option_bars_map.get(call_c["symbol"], [])
+                ],
+            } if call_c else None,
+            "put": {
+                **put_c,
+                "bars": [
+                    {"t": b["t"], "c": b["c"], "v": b.get("v", 0)}
+                    for b in option_bars_map.get(put_c["symbol"], [])
+                ],
+            } if put_c else None,
+        })
+
+    return {
+        "provider": "alpaca",
+        "feed": used_feed,
+        "optionsFeed": chain.get("optionsFeed", cfg["alpacaOptionsFeed"]),
+        "symbol": sym,
+        "spot": spot,
+        "prevClose": chain.get("prevClose"),
+        "change": chain.get("change", 0),
+        "changePct": chain.get("changePct", 0),
+        "timeframe": timeframe_key.upper(),
+        "barTimeframe": bar_tf,
+        "expirations": chain.get("expirations", []),
+        "selectedExpiration": chain.get("selectedExpiration"),
+        "stockBars": [
+            {
+                "t": b["t"],
+                "o": b.get("o", b["c"]),
+                "h": b.get("h", b["c"]),
+                "l": b.get("l", b["c"]),
+                "c": b["c"],
+                "v": b.get("v", 0),
+            }
+            for b in stock_bars
+        ],
+        "strikes": strikes_payload,
+    }
+
+
 def test_alpaca(cfg: dict[str, Any]) -> dict[str, Any]:
     if not cfg["alpacaKey"] or not cfg["alpacaSecret"]:
         return {
@@ -486,6 +666,17 @@ class OptVizHandler(SimpleHTTPRequestHandler):
                     self.send_json(400, {"error": "Missing symbol parameter"})
                     return
                 self.send_json(200, alpaca_get_chain(sym, cfg, exp))
+                return
+
+            if parsed.path == "/api/history":
+                sym = (qs.get("symbol") or [""])[0].strip().upper()
+                tf = (qs.get("timeframe") or ["5D"])[0].strip().upper()
+                exp = (qs.get("expiration") or [None])[0]
+                strikes_n = int((qs.get("strikes") or ["7"])[0] or "7")
+                if not sym:
+                    self.send_json(400, {"error": "Missing symbol parameter"})
+                    return
+                self.send_json(200, alpaca_get_history(sym, cfg, tf, exp, strikes_n))
                 return
 
             self.send_json(404, {"error": f"Unknown API endpoint: {parsed.path}"})

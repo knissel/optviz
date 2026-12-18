@@ -1792,3 +1792,298 @@ input[type="range"]::-moz-range-thumb {
   color: var(--accent);
   border-color: var(--accent);
 }
+
+/* =========================================================================
+   MULTI-STRIKE PERFORMANCE GRID VIEW (CALLS | UNDERLYING STOCK | PUTS)
+   ========================================================================= */
+
+.view-switcher {
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.strike-grid-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.grid-toolbar-card {
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.grid-tb-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.grid-tb-left,
+.grid-tb-mid,
+.grid-tb-right,
+.grid-live-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.grid-sim-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.grid-sim-bar .chip-btn.active {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 3-Column Synchronized Radar Grid */
+.strike-radar {
+  display: grid;
+  grid-template-columns: minmax(250px, 1fr) minmax(380px, 1.35fr) minmax(250px, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.radar-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.radar-col-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+.radar-col-hdr.calls {
+  color: var(--profit);
+  border-left: 3px solid var(--profit);
+}
+.radar-col-hdr.puts {
+  color: var(--loss);
+  border-right: 3px solid var(--loss);
+}
+
+.mini-charts-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mini-chart-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px 7px;
+  cursor: pointer;
+  transition: border-color 0.14s, transform 0.12s, box-shadow 0.14s;
+  box-shadow: var(--shadow);
+}
+.mini-chart-card:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+.mini-chart-card.atm-card {
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25), var(--shadow);
+}
+
+.mini-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+.mini-strike-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.mini-val-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+}
+.mini-price {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.mini-pct {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.mini-canvas-wrap {
+  width: 100%;
+  height: 74px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  cursor: crosshair;
+}
+.mini-canvas-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mini-foot {
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  display: flex;
+  justify-content: space-between;
+}
+
+.mini-empty {
+  height: 105px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+/* Sticky Center Underlying Stock Column */
+.radar-center {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.radar-stock-hdr {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.radar-stock-vals {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.radar-stock-vals strong {
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+.radar-stock-vals span {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.radar-stock-wrap {
+  height: 350px;
+  cursor: crosshair;
+}
+
+.radar-stock-foot {
+  margin-top: 8px;
+}
+
+/* Strike Leverage Comparison Bars */
+.lev-legend {
+  display: grid;
+  grid-template-columns: 1fr 62px 1fr;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+.lev-bars-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.lev-row {
+  display: grid;
+  grid-template-columns: 1fr 62px 1fr;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  border-radius: 5px;
+}
+.lev-row.atm {
+  background: var(--accent-bg);
+}
+.lev-strike {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--amber);
+}
+.lev-row.atm .lev-strike {
+  color: var(--accent);
+}
+.lev-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lev-side.left {
+  justify-content: flex-end;
+}
+.lev-num {
+  font-size: 10.5px;
+  font-weight: 600;
+  min-width: 44px;
+}
+.lev-side.left .lev-num { text-align: right; }
+.lev-side.right .lev-num { text-align: left; }
+
+.lev-track {
+  flex: 1;
+  height: 8px;
+  background: var(--surface-2);
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+}
+.lev-track.left {
+  justify-content: flex-end;
+}
+.lev-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.08s linear;
+}
+.lev-fill.pos-bar { background: var(--profit); }
+.lev-fill.neg-bar { background: var(--loss); }
+
+@media (max-width: 1120px) {
+  .strike-radar {
+    grid-template-columns: 1fr 1fr;
+  }
+  .radar-center {
+    grid-column: 1 / -1;
+    order: -1;
+    position: static;
+  }
+}

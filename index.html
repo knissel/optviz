@@ -13,6 +13,7 @@
   <script defer src="js/charts.js"></script>
   <script defer src="js/surface3d.js"></script>
   <script defer src="js/market.js"></script>
+  <script defer src="js/strikegrid.js"></script>
   <script defer src="js/trades.js"></script>
   <script defer src="js/app.js"></script>
 </head>
@@ -29,6 +30,11 @@
       </div>
 
       <div class="topbar-controls">
+        <div class="segmented view-switcher" role="group" aria-label="Workspace view">
+          <button id="btnViewAnalyzer" class="seg-btn active" type="button" title="Payoff, Greeks & 3D Surface Analyzer">Analyzer</button>
+          <button id="btnViewGrid" class="seg-btn" type="button" title="Multi-Strike Options Grid — Calls on left, Underlying Stock in center, Puts on right">⊞ Strike Grid</button>
+        </div>
+
         <div class="control-group">
           <label for="strategySelect" class="sr-only">Strategy</label>
           <select id="strategySelect" class="select-input" title="Choose Option Strategy"></select>
@@ -101,13 +107,127 @@
     </section>
 
     <!-- Guided Concept Scenarios Strip -->
-    <section class="scenario-strip" aria-label="Interactive concept scenarios">
+    <section id="scenarioStrip" class="scenario-strip" aria-label="Interactive concept scenarios">
       <span class="strip-label">Explore a Concept:</span>
       <div id="scenarioPills" class="scenario-pills"></div>
     </section>
 
-    <!-- Main Workspace -->
-    <main class="workspace">
+    <!-- Multi-Strike Performance Grid View (Calls Left | Underlying Center | Puts Right) -->
+    <section id="strikeGridView" class="strike-grid-view hidden" aria-label="Multi-Strike Options Performance Grid">
+      <div class="card grid-toolbar-card">
+        <div class="grid-tb-row">
+          <div class="grid-tb-left">
+            <h2>Multi-Strike Performance Grid</h2>
+            <span id="gridSourceBadge" class="badge accent">Simulated · Bull Rally</span>
+            <select id="gridExpSelect" class="select-input sm hidden" title="Choose Option Expiration"></select>
+          </div>
+
+          <div class="grid-tb-mid">
+            <div class="tab-pills" title="Historical / simulated timeframe">
+              <button class="tab-btn" data-grid-tf="1D" type="button">1D</button>
+              <button class="tab-btn active" data-grid-tf="5D" type="button">5D</button>
+              <button class="tab-btn" data-grid-tf="1M" type="button">1M</button>
+              <button class="tab-btn" data-grid-tf="3M" type="button">3M</button>
+            </div>
+
+            <div class="tab-pills" title="Number of strikes centered on ATM">
+              <button class="tab-btn" data-grid-strikes="5" type="button">5 Strikes</button>
+              <button class="tab-btn active" data-grid-strikes="7" type="button">7 Strikes</button>
+              <button class="tab-btn" data-grid-strikes="9" type="button">9 Strikes</button>
+            </div>
+          </div>
+
+          <div class="grid-tb-right">
+            <div class="segmented sm" title="Mini-chart vertical scale">
+              <button id="btnGridScalePrice" class="seg-btn active" type="button">Price ($)</button>
+              <button id="btnGridScalePct" class="seg-btn" type="button">% Return</button>
+            </div>
+
+            <div id="gridLiveModeWrap" class="grid-live-controls hidden">
+              <div class="segmented sm" title="Option bar pricing mode">
+                <button id="btnGridOptHybrid" class="seg-btn active" type="button">OPRA + BS</button>
+                <button id="btnGridOptBs" class="seg-btn" type="button">Pure BS</button>
+              </div>
+              <button id="btnGridUseSim" class="chip-btn" type="button" title="Switch back to Simulated Price Paths">Sim Paths</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Simulated Path Presets Strip (shown in Simulator mode) -->
+        <div id="gridSimBar" class="grid-sim-bar">
+          <span class="strip-label">Simulated Stock Path:</span>
+          <div class="quick-row" style="margin-top:0">
+            <button class="chip-btn active" data-sim-preset="rally" type="button">📈 Bull Rally</button>
+            <button class="chip-btn" data-sim-preset="selloff" type="button">📉 Selloff</button>
+            <button class="chip-btn" data-sim-preset="v_reversal" type="button">⚡ V-Reversal</button>
+            <button class="chip-btn" data-sim-preset="choppy" type="button">〰️ Choppy Range</button>
+            <button class="chip-btn" data-sim-preset="earnings_gap" type="button">💥 Earnings Gap</button>
+            <button class="chip-btn" data-sim-preset="random" type="button">🎲 Randomize</button>
+          </div>
+          <span class="muted-mini" style="margin-left:auto">Hover any chart to sync crosshair · Click any mini-chart to analyze</span>
+        </div>
+      </div>
+
+      <!-- 3-Column Synchronized Radar: CALLS (Left) | UNDERLYING STOCK (Center) | PUTS (Right) -->
+      <div class="strike-radar">
+        <!-- Left Column: CALLS -->
+        <div class="radar-col">
+          <div class="radar-col-hdr calls">
+            <span>CALLS</span>
+            <span class="muted-mini">High Strike ↑ · Low Strike ↓</span>
+          </div>
+          <div id="gridCallsCol" class="mini-charts-stack"></div>
+        </div>
+
+        <!-- Center Column: UNDERLYING STOCK (Sticky) -->
+        <div class="radar-center">
+          <div class="card radar-stock-card">
+            <div class="radar-stock-hdr">
+              <div>
+                <h2 id="gridStockTitle">SIM Underlying</h2>
+                <span id="gridTimeLabel" class="muted-mini mono">5D</span>
+              </div>
+              <div class="radar-stock-vals">
+                <strong id="gridStockPrice" class="mono">$100.00</strong>
+                <span id="gridStockChange" class="mono pos">+$0.00 (+0.00%)</span>
+              </div>
+            </div>
+            <div class="canvas-wrap radar-stock-wrap">
+              <canvas id="gridStockCanvas"></canvas>
+            </div>
+            <div class="radar-stock-foot muted-mini">
+              Dashed horizontal lines mark every strike shown on the left (Calls) &amp; right (Puts). Hover to scrub time across all charts!
+            </div>
+          </div>
+
+          <!-- Synchronized Strike % Return Comparison Bars -->
+          <div class="card radar-lev-card">
+            <div class="card-header" style="margin-bottom:8px">
+              <h2>Strike Leverage — Calls vs. Puts (% Move)</h2>
+              <span class="muted-mini">Synced to crosshair</span>
+            </div>
+            <div class="lev-legend">
+              <span class="calls-hdr">← CALLS %</span>
+              <span class="strike-hdr">STRIKE</span>
+              <span class="puts-hdr">PUTS % →</span>
+            </div>
+            <div id="gridLeverageBars" class="lev-bars-wrap"></div>
+          </div>
+        </div>
+
+        <!-- Right Column: PUTS -->
+        <div class="radar-col">
+          <div class="radar-col-hdr puts">
+            <span>PUTS</span>
+            <span class="muted-mini">High Strike ↑ · Low Strike ↓</span>
+          </div>
+          <div id="gridPutsCol" class="mini-charts-stack"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Workspace (Analyzer View) -->
+    <main id="analyzerView" class="workspace">
       <!-- Left Control Sidebar -->
       <aside class="sidebar">
         <!-- Core Sliders Card -->
