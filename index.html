@@ -123,12 +123,13 @@
           </div>
 
           <div class="grid-tb-mid">
-            <div class="tab-pills" title="Historical / simulated timeframe">
-              <button class="tab-btn" data-grid-tf="1M_LIVE" type="button" title="1-minute live intraday session bars">1m Live</button>
-              <button class="tab-btn" data-grid-tf="1D" type="button">1D</button>
-              <button class="tab-btn active" data-grid-tf="5D" type="button">5D</button>
-              <button class="tab-btn" data-grid-tf="1M" type="button">1M</button>
-              <button class="tab-btn" data-grid-tf="3M" type="button">3M</button>
+            <div class="tab-pills" title="Granular candle timeframe">
+              <button class="tab-btn active" data-grid-tf="1M_30" type="button" title="Zoomed-in last 45 one-minute candles">1m (45m)</button>
+              <button class="tab-btn" data-grid-tf="1M_LIVE" type="button" title="Full today 1-minute session since 9:30 AM">1m (1D)</button>
+              <button class="tab-btn" data-grid-tf="1D" type="button" title="5-minute intraday session">5m</button>
+              <button class="tab-btn" data-grid-tf="15M" type="button" title="15-minute 2-day candles">15m</button>
+              <button class="tab-btn" data-grid-tf="5D" type="button" title="30-minute 5-day candles">5D</button>
+              <button class="tab-btn" data-grid-tf="1M" type="button" title="1-hour 1-month candles">1M</button>
             </div>
 
             <div class="tab-pills" title="Number of strikes centered on ATM">
@@ -139,6 +140,11 @@
           </div>
 
           <div class="grid-tb-right">
+            <div class="segmented sm" title="Chart style: OHLC Candlesticks or Close Line">
+              <button id="btnGridStyleCandles" class="seg-btn active" type="button">Candles</button>
+              <button id="btnGridStyleLine" class="seg-btn" type="button">Line</button>
+            </div>
+
             <div class="segmented sm" title="Mini-chart vertical scale">
               <button id="btnGridScalePrice" class="seg-btn active" type="button">Price ($)</button>
               <button id="btnGridScalePct" class="seg-btn" type="button">% Return</button>
@@ -197,7 +203,7 @@
               <canvas id="gridStockCanvas"></canvas>
             </div>
             <div class="radar-stock-foot muted-mini">
-              Dashed horizontal lines mark every strike shown on the left (Calls) &amp; right (Puts). Hover to scrub time across all charts!
+              Solid candles = real OPRA prints · Hollow candles = BS estimate on quiet minutes · Hover any chart for synced O/H/L/C!
             </div>
           </div>
 

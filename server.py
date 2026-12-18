@@ -419,14 +419,16 @@ def alpaca_get_history(
     spot = chain["spot"]
 
     tf_map = {
-        "1M_LIVE": ("1Min", 4, 1),
-        "1D": ("5Min", 6, 1),
-        "5D": ("30Min", 12, 5),
-        "1M": ("1Hour", 36, 22),
-        "3M": ("1Day", 100, 66),
+        "1M_30": ("1Min", 4, 1, 45),     # Last 45 1-min candles (zoomed-in intraday)
+        "1M_LIVE": ("1Min", 4, 1, 390),  # Full 1-min regular session
+        "1D": ("5Min", 6, 1, 100),       # 5-min intraday session
+        "15M": ("15Min", 7, 2, 100),     # 2-day 15-min candles
+        "5D": ("30Min", 12, 5, 140),     # 5-day 30-min candles
+        "1M": ("1Hour", 36, 22, 160),    # 1-month hourly candles
+        "3M": ("1Day", 100, 66, 120),    # 3-month daily candles
     }
     tf_norm = timeframe_key.upper()
-    bar_tf, lookback_days, keep_sessions = tf_map.get(tf_norm, ("30Min", 12, 5))
+    bar_tf, lookback_days, keep_sessions, max_bars = tf_map.get(tf_norm, ("1Min", 4, 1, 45))
 
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     start_dt = now_utc - datetime.timedelta(days=lookback_days)
@@ -469,22 +471,21 @@ def alpaca_get_history(
         raise RuntimeError(str(last_err or f"No historical stock bars returned for {sym} ({timeframe_key})"))
 
     # Filter to regular market session / last N distinct trading dates
-    if tf_norm in ("1M_LIVE", "1D", "5D"):
+    if tf_norm in ("1M_30", "1M_LIVE", "1D", "15M", "5D"):
         dates = sorted({str(b.get("t", ""))[:10] for b in stock_bars if b.get("t")})
         keep_dates = set(dates[-keep_sessions:])
         stock_bars = [b for b in stock_bars if str(b.get("t", ""))[:10] in keep_dates]
 
-        # For intraday 1m / 1D views, prefer regular market hours (14:30-21:00 UTC in EST / 13:30-20:00 EDT)
-        # once regular session bars exist (so pre-market doesn't crowd out 9:30 AM+ live action)
-        if tf_norm in ("1M_LIVE", "1D") and stock_bars:
+        # For intraday 1m / 5m / 15m views, prefer regular market hours (9:30 AM - 4:00 PM ET)
+        # once regular session bars exist so pre-market doesn't crowd out live trading
+        if tf_norm in ("1M_30", "1M_LIVE", "1D", "15M") and stock_bars:
             rth = [b for b in stock_bars if "13:30" <= str(b.get("t", ""))[11:16] <= "21:05"]
             if len(rth) >= 2:
                 stock_bars = rth
 
-    # Downsample slightly if > 160 bars so rendering stays ultra-snappy
-    if len(stock_bars) > 160:
-        step = max(1, len(stock_bars) // 140)
-        stock_bars = stock_bars[::step] + ([stock_bars[-1]] if (len(stock_bars) - 1) % step != 0 else [])
+    # Slice to the most recent max_bars candles (preserves exact 1m granularity without skipping bars!)
+    if len(stock_bars) > max_bars:
+        stock_bars = stock_bars[-max_bars:]
 
     # 2. Pick N strikes closest to current spot from the chain
     by_strike: dict[float, dict[str, Any]] = {}
@@ -553,14 +554,28 @@ def alpaca_get_history(
             "call": {
                 **call_c,
                 "bars": [
-                    {"t": b["t"], "c": b["c"], "v": b.get("v", 0)}
+                    {
+                        "t": b["t"],
+                        "o": b.get("o", b["c"]),
+                        "h": b.get("h", b["c"]),
+                        "l": b.get("l", b["c"]),
+                        "c": b["c"],
+                        "v": b.get("v", 0),
+                    }
                     for b in option_bars_map.get(call_c["symbol"], [])
                 ],
             } if call_c else None,
             "put": {
                 **put_c,
                 "bars": [
-                    {"t": b["t"], "c": b["c"], "v": b.get("v", 0)}
+                    {
+                        "t": b["t"],
+                        "o": b.get("o", b["c"]),
+                        "h": b.get("h", b["c"]),
+                        "l": b.get("l", b["c"]),
+                        "c": b["c"],
+                        "v": b.get("v", 0),
+                    }
                     for b in option_bars_map.get(put_c["symbol"], [])
                 ],
             } if put_c else None,

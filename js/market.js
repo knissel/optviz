@@ -369,14 +369,16 @@
     const spot = chain.spot;
 
     const tfMap = {
-      '1M_LIVE': { barTf: '1Min', lookbackDays: 4, keepSessions: 1 },
-      '1D': { barTf: '5Min', lookbackDays: 6, keepSessions: 1 },
-      '5D': { barTf: '30Min', lookbackDays: 12, keepSessions: 5 },
-      '1M': { barTf: '1Hour', lookbackDays: 36, keepSessions: 22 },
-      '3M': { barTf: '1Day', lookbackDays: 100, keepSessions: 66 },
+      '1M_30': { barTf: '1Min', lookbackDays: 4, keepSessions: 1, maxBars: 45 },
+      '1M_LIVE': { barTf: '1Min', lookbackDays: 4, keepSessions: 1, maxBars: 390 },
+      '1D': { barTf: '5Min', lookbackDays: 6, keepSessions: 1, maxBars: 100 },
+      '15M': { barTf: '15Min', lookbackDays: 7, keepSessions: 2, maxBars: 100 },
+      '5D': { barTf: '30Min', lookbackDays: 12, keepSessions: 5, maxBars: 140 },
+      '1M': { barTf: '1Hour', lookbackDays: 36, keepSessions: 22, maxBars: 160 },
+      '3M': { barTf: '1Day', lookbackDays: 100, keepSessions: 66, maxBars: 120 },
     };
     const tfNorm = timeframeKey.toUpperCase();
-    const tfCfg = tfMap[tfNorm] || tfMap['5D'];
+    const tfCfg = tfMap[tfNorm] || tfMap['1M_30'];
 
     const now = new Date();
     const startDt = new Date(now.getTime() - tfCfg.lookbackDays * 24 * 60 * 60 * 1000);
@@ -421,11 +423,11 @@
       throw new Error(lastErr ? lastErr.message : `No historical stock bars returned for ${sym} (${timeframeKey})`);
     }
 
-    if (tfNorm === '1M_LIVE' || tfNorm === '1D' || tfNorm === '5D') {
+    if (tfNorm === '1M_30' || tfNorm === '1M_LIVE' || tfNorm === '1D' || tfNorm === '15M' || tfNorm === '5D') {
       const dates = Array.from(new Set(stockBars.map((b) => String(b.t || '').slice(0, 10)))).sort();
       const keep = new Set(dates.slice(-tfCfg.keepSessions));
       stockBars = stockBars.filter((b) => keep.has(String(b.t || '').slice(0, 10)));
-      if ((tfNorm === '1M_LIVE' || tfNorm === '1D') && stockBars.length) {
+      if ((tfNorm === '1M_30' || tfNorm === '1M_LIVE' || tfNorm === '1D' || tfNorm === '15M') && stockBars.length) {
         const rth = stockBars.filter((b) => {
           const hm = String(b.t || '').slice(11, 16);
           return hm >= '13:30' && hm <= '21:05';
@@ -434,14 +436,8 @@
       }
     }
 
-    if (stockBars.length > 160) {
-      const step = Math.max(1, Math.floor(stockBars.length / 140));
-      const sampled = [];
-      for (let i = 0; i < stockBars.length; i += step) sampled.push(stockBars[i]);
-      if (sampled[sampled.length - 1] !== stockBars[stockBars.length - 1]) {
-        sampled.push(stockBars[stockBars.length - 1]);
-      }
-      stockBars = sampled;
+    if (stockBars.length > tfCfg.maxBars) {
+      stockBars = stockBars.slice(-tfCfg.maxBars);
     }
 
     // 2. Pick N strikes closest to spot
@@ -496,20 +492,19 @@
 
     const strikes = allStrikes.map((k) => {
       const r = byStrike.get(k);
+      const mapBars = (arr) =>
+        (arr || []).map((b) => ({
+          t: b.t,
+          o: b.o != null ? b.o : b.c,
+          h: b.h != null ? b.h : b.c,
+          l: b.l != null ? b.l : b.c,
+          c: b.c,
+          v: b.v || 0,
+        }));
       return {
         strike: k,
-        call: r.call
-          ? {
-              ...r.call,
-              bars: (optBarsMap[r.call.symbol] || []).map((b) => ({ t: b.t, c: b.c, v: b.v || 0 })),
-            }
-          : null,
-        put: r.put
-          ? {
-              ...r.put,
-              bars: (optBarsMap[r.put.symbol] || []).map((b) => ({ t: b.t, c: b.c, v: b.v || 0 })),
-            }
-          : null,
+        call: r.call ? { ...r.call, bars: mapBars(optBarsMap[r.call.symbol]) } : null,
+        put: r.put ? { ...r.put, bars: mapBars(optBarsMap[r.put.symbol]) } : null,
       };
     });
 

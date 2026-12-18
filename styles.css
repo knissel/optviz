@@ -1937,7 +1937,7 @@ input[type="range"]::-moz-range-thumb {
 
 .mini-canvas-wrap {
   width: 100%;
-  height: 74px;
+  height: 112px;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
