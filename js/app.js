@@ -317,8 +317,8 @@
     $('sliderK').value = state.K;
     $('inputK').value = state.K;
 
-    $('sliderDte').value = Math.round(state.dte);
-    $('inputDte').value = Math.round(state.dte);
+    $('sliderDte').value = state.dte > 0 && state.dte < 1 ? 0 : Math.round(state.dte);
+    $('inputDte').value = state.dte > 0 && state.dte < 1 ? Number(state.dte.toFixed(2)) : Math.round(state.dte);
 
     $('sliderIv').value = Math.round(state.iv);
     $('inputIv').value = Number(state.iv.toFixed(1));
@@ -1298,7 +1298,7 @@
 
     state.S = Number(spot);
     state.K = Number(strike);
-    state.dte = Math.max(0, Math.round(dte));
+    state.dte = dte > 0 && dte < 1 ? Number(dte.toFixed(2)) : Math.max(0, Math.round(dte));
     state.todayAnchorDte = state.dte;
     state.anchorExpDate = expiration || null;
     state.iv = Math.max(1, Number(iv.toFixed(1)));

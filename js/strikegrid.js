@@ -64,7 +64,7 @@
   function fmtTimeLabel(isoOrDate, tf) {
     const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
     if (isNaN(d.getTime())) return String(isoOrDate || '');
-    if (tf === '1D') {
+    if (tf === '1M_LIVE' || tf === '1D') {
       return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     }
     if (tf === '5D') {
@@ -81,8 +81,8 @@
     const M = global.OptViz.Math;
     const appState = global.OptViz.App.getState();
 
-    const tfDaysMap = { '1D': 1, '5D': 5, '1M': 22, '3M': 65 };
-    const tfPointsMap = { '1D': 78, '5D': 65, '1M': 66, '3M': 65 };
+    const tfDaysMap = { '1M_LIVE': 0.35, '1D': 1, '5D': 5, '1M': 22, '3M': 65 };
+    const tfPointsMap = { '1M_LIVE': 65, '1D': 78, '5D': 65, '1M': 66, '3M': 65 };
     const spanDays = tfDaysMap[gridState.timeframe] || 5;
     const nPts = tfPointsMap[gridState.timeframe] || 65;
 
@@ -286,10 +286,20 @@
     const stockPrices = sBars.map((b) => Number(b.c));
     const stockVols = sBars.map((b) => Number(b.v || 0));
 
+    // Append real-time SIP snapshot tick if spot moved since the last closed bar (live mid-candle updates!)
+    if (payload.spot > 0 && Math.abs(payload.spot - stockPrices[stockPrices.length - 1]) > 0.005) {
+      const nowIso = new Date().toISOString();
+      times.push(nowIso);
+      labels.push('Live');
+      stockPrices.push(Number(payload.spot));
+      stockVols.push(0);
+    }
+    const nPtsFinal = stockPrices.length;
+
     // Timestamp lookup helper (epoch ms)
     const stockEpochs = times.map((t) => new Date(t).getTime());
     const expDate = payload.selectedExpiration;
-    const expEpoch = expDate ? new Date(expDate + 'T21:00:00Z').getTime() : stockEpochs[nPts - 1] + 14 * 86400000;
+    const expEpoch = expDate ? new Date(expDate + 'T21:00:00Z').getTime() : stockEpochs[nPtsFinal - 1] + 14 * 86400000;
 
     // Find ATM strike closest to latest spot
     let atmStrike = null;
@@ -315,14 +325,14 @@
         const ivPct = cObj.iv && cObj.iv > 1 ? cObj.iv : Math.max(15, appState.iv || 32);
         const sigma = ivPct / 100;
 
-        const prices = new Array(nPts);
-        const pcts = new Array(nPts);
-        const realMask = new Array(nPts).fill(false);
+        const prices = new Array(nPtsFinal);
+        const pcts = new Array(nPtsFinal);
+        const realMask = new Array(nPtsFinal).fill(false);
         let realCount = 0;
 
-        for (let i = 0; i < nPts; i++) {
+        for (let i = 0; i < nPtsFinal; i++) {
           const ep = stockEpochs[i];
-          const barDte = Math.max(0.15, (expEpoch - ep) / (1000 * 60 * 60 * 24));
+          const barDte = Math.max(0.02, (expEpoch - ep) / (1000 * 60 * 60 * 24));
           const bsPx = Math.max(
             0.01,
             M.priceLeg({
@@ -345,13 +355,13 @@
           }
         }
 
-        // Anchor the last point to live current mid if available and not a real trade bar
-        if (gridState.optPricingMode === 'hybrid' && cObj.mid > 0 && !realMask[nPts - 1]) {
-          prices[nPts - 1] = Number(cObj.mid.toFixed(2));
+        // Anchor the last point to live current OPRA mid if available
+        if (gridState.optPricingMode === 'hybrid' && cObj.mid > 0) {
+          prices[nPtsFinal - 1] = Number(cObj.mid.toFixed(2));
         }
 
         const p0 = Math.max(0.01, prices[0]);
-        for (let i = 0; i < nPts; i++) {
+        for (let i = 0; i < nPtsFinal; i++) {
           pcts[i] = ((prices[i] - p0) / p0) * 100;
         }
 
@@ -362,7 +372,7 @@
                 type: right,
                 S: payload.spot,
                 K: row.strike,
-                T: Math.max(0.25, cObj.dte) / 365,
+                T: Math.max(0.02, cObj.dte) / 365,
                 sigma,
                 r,
                 q,
@@ -379,8 +389,8 @@
           realMask,
           realCount,
           open: prices[0],
-          close: prices[nPts - 1],
-          changePct: pcts[nPts - 1],
+          close: prices[nPtsFinal - 1],
+          changePct: pcts[nPtsFinal - 1],
           delta: liveDelta,
           iv: ivPct,
           mid: cObj.mid,
@@ -1062,12 +1072,22 @@
     bindGridEvents();
   }
 
+  async function refreshLiveQuiet() {
+    const sym =
+      (gridState.livePayload && gridState.livePayload.symbol) ||
+      (global.OptViz.Market && global.OptViz.Market.getSymbol());
+    if (!sym || gridState.loading) return;
+    const exp = gridState.livePayload ? gridState.livePayload.selectedExpiration : null;
+    return loadLiveSymbol(sym, exp);
+  }
+
   global.OptViz = global.OptViz || {};
   global.OptViz.StrikeGrid = {
     init,
     onViewActivated,
     onViewDeactivated,
     loadLiveSymbol,
+    refreshLiveQuiet,
     refresh: () => {
       if (gridState.active) refreshFromCurrentSource();
     },

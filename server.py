@@ -154,14 +154,23 @@ def http_get_json(url: str, headers: dict[str, str] | None = None, timeout: floa
         raise RuntimeError(f"Connection failed ({urllib.parse.urlparse(url).netloc}): {e.reason}")
 
 
-def calc_dte(exp_str: str) -> int:
+def calc_dte(exp_str: str) -> float:
+    """Return remaining calendar days until 4:00 PM ET (21:00 UTC) on expiration date.
+    Preserves fractional intraday time for 0DTE contracts before market close."""
     try:
         clean = exp_str.replace("-", "")
-        dt = datetime.date(int(clean[:4]), int(clean[4:6]), int(clean[6:8]))
-        today = datetime.date.today()
-        return max(0, (dt - today).days)
+        exp_dt = datetime.datetime(
+            int(clean[:4]), int(clean[4:6]), int(clean[6:8]), 21, 0, 0, tzinfo=datetime.timezone.utc
+        )
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        diff_days = (exp_dt - now_utc).total_seconds() / 86400.0
+        if diff_days <= 0:
+            return 0.0
+        if diff_days < 1.0:
+            return round(max(0.02, diff_days), 3)
+        return round(diff_days, 2)
     except Exception:
-        return 0
+        return 0.0
 
 
 def normalize_date(exp_str: str) -> str:
@@ -410,12 +419,14 @@ def alpaca_get_history(
     spot = chain["spot"]
 
     tf_map = {
+        "1M_LIVE": ("1Min", 4, 1),
         "1D": ("5Min", 6, 1),
         "5D": ("30Min", 12, 5),
         "1M": ("1Hour", 36, 22),
         "3M": ("1Day", 100, 66),
     }
-    bar_tf, lookback_days, keep_sessions = tf_map.get(timeframe_key.upper(), ("30Min", 12, 5))
+    tf_norm = timeframe_key.upper()
+    bar_tf, lookback_days, keep_sessions = tf_map.get(tf_norm, ("30Min", 12, 5))
 
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     start_dt = now_utc - datetime.timedelta(days=lookback_days)
@@ -458,10 +469,17 @@ def alpaca_get_history(
         raise RuntimeError(str(last_err or f"No historical stock bars returned for {sym} ({timeframe_key})"))
 
     # Filter to regular market session / last N distinct trading dates
-    if timeframe_key.upper() in ("1D", "5D"):
+    if tf_norm in ("1M_LIVE", "1D", "5D"):
         dates = sorted({str(b.get("t", ""))[:10] for b in stock_bars if b.get("t")})
         keep_dates = set(dates[-keep_sessions:])
         stock_bars = [b for b in stock_bars if str(b.get("t", ""))[:10] in keep_dates]
+
+        # For intraday 1m / 1D views, prefer regular market hours (14:30-21:00 UTC in EST / 13:30-20:00 EDT)
+        # once regular session bars exist (so pre-market doesn't crowd out 9:30 AM+ live action)
+        if tf_norm in ("1M_LIVE", "1D") and stock_bars:
+            rth = [b for b in stock_bars if "13:30" <= str(b.get("t", ""))[11:16] <= "21:05"]
+            if len(rth) >= 2:
+                stock_bars = rth
 
     # Downsample slightly if > 160 bars so rendering stays ultra-snappy
     if len(stock_bars) > 160:

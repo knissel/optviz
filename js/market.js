@@ -54,10 +54,11 @@
     const norm = normalizeDate(expStr);
     const p = norm.split('-').map(Number);
     if (p.length !== 3 || p.some(isNaN)) return 0;
-    const dt = new Date(p[0], p[1] - 1, p[2]);
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    return Math.max(0, Math.round((dt - today) / (1000 * 60 * 60 * 24)));
+    const expUtc = Date.UTC(p[0], p[1] - 1, p[2], 21, 0, 0);
+    const diffDays = (expUtc - Date.now()) / (1000 * 60 * 60 * 24);
+    if (diffDays <= 0) return 0;
+    if (diffDays < 1) return Number(Math.max(0.02, diffDays).toFixed(3));
+    return Number(diffDays.toFixed(2));
   }
 
   function parseOccSymbol(sym) {
@@ -368,12 +369,14 @@
     const spot = chain.spot;
 
     const tfMap = {
+      '1M_LIVE': { barTf: '1Min', lookbackDays: 4, keepSessions: 1 },
       '1D': { barTf: '5Min', lookbackDays: 6, keepSessions: 1 },
       '5D': { barTf: '30Min', lookbackDays: 12, keepSessions: 5 },
       '1M': { barTf: '1Hour', lookbackDays: 36, keepSessions: 22 },
       '3M': { barTf: '1Day', lookbackDays: 100, keepSessions: 66 },
     };
-    const tfCfg = tfMap[timeframeKey.toUpperCase()] || tfMap['5D'];
+    const tfNorm = timeframeKey.toUpperCase();
+    const tfCfg = tfMap[tfNorm] || tfMap['5D'];
 
     const now = new Date();
     const startDt = new Date(now.getTime() - tfCfg.lookbackDays * 24 * 60 * 60 * 1000);
@@ -418,10 +421,17 @@
       throw new Error(lastErr ? lastErr.message : `No historical stock bars returned for ${sym} (${timeframeKey})`);
     }
 
-    if (timeframeKey.toUpperCase() === '1D' || timeframeKey.toUpperCase() === '5D') {
+    if (tfNorm === '1M_LIVE' || tfNorm === '1D' || tfNorm === '5D') {
       const dates = Array.from(new Set(stockBars.map((b) => String(b.t || '').slice(0, 10)))).sort();
       const keep = new Set(dates.slice(-tfCfg.keepSessions));
       stockBars = stockBars.filter((b) => keep.has(String(b.t || '').slice(0, 10)));
+      if ((tfNorm === '1M_LIVE' || tfNorm === '1D') && stockBars.length) {
+        const rth = stockBars.filter((b) => {
+          const hm = String(b.t || '').slice(11, 16);
+          return hm >= '13:30' && hm <= '21:05';
+        });
+        if (rth.length >= 2) stockBars = rth;
+      }
     }
 
     if (stockBars.length > 160) {
@@ -1096,7 +1106,9 @@
     if (sec > 0 && marketState.symbol) {
       marketState.refreshTimer = setInterval(() => {
         if (!marketState.symbol || marketState.loading) return;
-        if (marketState.chainOpen) {
+        if (global.OptViz.StrikeGrid && global.OptViz.StrikeGrid.isActive()) {
+          global.OptViz.StrikeGrid.refreshLiveQuiet();
+        } else if (marketState.chainOpen) {
           loadTicker(marketState.symbol, marketState.chain?.selectedExpiration || null, {
             openChain: true,
             preservePosition: true,
@@ -1159,10 +1171,14 @@
 
     $('btnRefreshQuote').addEventListener('click', () => {
       if (marketState.symbol) {
-        loadTicker(marketState.symbol, marketState.chain?.selectedExpiration || null, {
-          openChain: marketState.chainOpen,
-          preservePosition: true,
-        });
+        if (global.OptViz.StrikeGrid && global.OptViz.StrikeGrid.isActive()) {
+          global.OptViz.StrikeGrid.refreshLiveQuiet();
+        } else {
+          loadTicker(marketState.symbol, marketState.chain?.selectedExpiration || null, {
+            openChain: marketState.chainOpen,
+            preservePosition: true,
+          });
+        }
       }
     });
 
