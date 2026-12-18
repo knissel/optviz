@@ -2216,3 +2216,37 @@ input[type="range"]::-moz-range-thumb {
 .lev-row.clickable:hover {
   background: var(--surface-hover);
 }
+
+/* High-Readability Option Charts: Wider Columns, Taller Canvases & Tall Mode */
+.app-shell {
+  overflow-x: clip;
+}
+
+.strike-radar {
+  grid-template-columns: minmax(0, 1.12fr) minmax(300px, 1.04fr) minmax(0, 1.12fr);
+}
+
+.mini-canvas-wrap {
+  height: 176px;
+}
+
+.strike-grid-view.tall-charts .mini-canvas-wrap {
+  height: 244px;
+}
+
+.mini-hdr {
+  margin-bottom: 6px;
+}
+.mini-strike-group {
+  font-size: 13.5px;
+}
+.mini-price {
+  font-size: 13.5px;
+}
+.mini-pct {
+  font-size: 12px;
+}
+.mini-foot {
+  font-size: 11px;
+  color: var(--text-muted);
+}

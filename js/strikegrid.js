@@ -52,13 +52,14 @@
     sessionDate: todayIso(),
     strikeCount: 19,
     chartStyle: 'candles', // 'candles' | 'line'
+    chartSize: 'normal', // 'normal' (175px) | 'tall' (240px)
     scaleMode: 'price', // 'price' | 'pct'
     optPricingMode: 'hybrid', // 'hybrid' (OPRA calibrated) | 'bs'
     simPreset: 'rally',
     seed: 42,
     hoverIdx: null, // global index into dataset [0 .. totalN - 1]
     viewStart: 0, // left edge index of visible zoom window
-    viewCount: 65, // number of visible bars in zoom window
+    viewCount: 45, // number of visible bars in zoom window
     loading: false,
     livePayload: null,
     dataset: null,
@@ -215,12 +216,12 @@
       }
     }
 
-    // Auto default: show ~65 crisp, readable candles (at the end of session on Today, or opening 90m on past full day!)
-    if (total > 95) {
+    // Auto default: show ~48 chunky, high-readability candles right out of the box!
+    if (total > 55) {
       if (ds.isHistoricalDay) {
-        setViewport(0, Math.min(total, 90)); // Start at 9:30 AM Open so user can drag right through the day!
+        setViewport(0, Math.min(total, 50)); // Opening 50m — bold wide candles, drag right to pan through day
       } else {
-        setViewport(total - 65, 65);
+        setViewport(total - 45, 45);
       }
     } else {
       setViewport(0, total);
@@ -714,10 +715,15 @@
     return { ctx, w, h };
   }
 
-  function drawCandles(ctx, candles, xToPx, yToPx, plotW, isDark, distinguishReal) {
+  function drawCandles(ctx, candles, xToPx, yToPx, plotW, isDark, showOpraDots, plotBottomY) {
     const n = candles.length;
     const stepPx = plotW / Math.max(1, n);
-    const bodyW = Math.max(2, Math.min(13, stepPx * 0.7));
+    const bodyW = Math.max(2.6, Math.min(14, stepPx * 0.72));
+
+    const bullCol = isDark ? '#22c55e' : '#059669';
+    const bearCol = isDark ? '#fb7185' : '#e11d48';
+    const bullEst = isDark ? '#16a34a' : '#10b981';
+    const bearEst = isDark ? '#e11d48' : '#f43f5e';
 
     for (let i = 0; i < n; i++) {
       const c = candles[i];
@@ -727,30 +733,33 @@
       const yH = yToPx(c.h);
       const yL = yToPx(c.l);
       const bull = c.c >= c.o;
-      const isEstimated = distinguishReal && c.isReal === false;
+      const isEstimated = showOpraDots && c.isReal === false;
 
-      const col = bull ? '#10b981' : '#f43f5e';
+      const col = isEstimated ? (bull ? bullEst : bearEst) : bull ? bullCol : bearCol;
+
       ctx.save();
-      if (isEstimated) ctx.globalAlpha = isDark ? 0.48 : 0.52;
+      // Keep every candle vivid and high-contrast (no dim 48% ghosting!)
+      ctx.globalAlpha = isEstimated ? 0.84 : 1.0;
 
+      // Crisp wick
       ctx.beginPath();
       ctx.moveTo(cx, yH);
       ctx.lineTo(cx, yL);
       ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(1, Math.min(1.6, bodyW * 0.22));
+      ctx.lineWidth = Math.max(1.2, Math.min(1.8, bodyW * 0.22));
       ctx.stroke();
 
+      // Solid high-contrast body (min 2px tall so dojis stay clearly visible!)
       const top = Math.min(yO, yC);
-      const bh = Math.max(1.5, Math.abs(yC - yO));
-      if (isEstimated) {
-        ctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.85)';
-        ctx.fillRect(cx - bodyW / 2, top, bodyW, bh);
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 1;
-        ctx.strokeRect(cx - bodyW / 2, top, bodyW, bh);
-      } else {
-        ctx.fillStyle = col;
-        ctx.fillRect(cx - bodyW / 2, top, bodyW, bh);
+      const bh = Math.max(2.0, Math.abs(yC - yO));
+      ctx.fillStyle = col;
+      ctx.fillRect(cx - bodyW / 2, top, bodyW, bh);
+
+      // Subtle cyan print tick along bottom edge marks actual OPRA trade minutes
+      if (showOpraDots && c.isReal && plotBottomY != null) {
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(cx - 1, plotBottomY - 2.5, 2, 2.5);
       }
       ctx.restore();
     }
@@ -758,9 +767,9 @@
 
   function drawLineSeries(ctx, candles, xToPx, yToPx, padTop, plotH, isUp) {
     const n = candles.length;
-    const lineCol = isUp ? '#10b981' : '#f43f5e';
+    const lineCol = isUp ? '#22c55e' : '#fb7185';
     const grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
-    grad.addColorStop(0, isUp ? 'rgba(16, 185, 129, 0.24)' : 'rgba(244, 63, 94, 0.24)');
+    grad.addColorStop(0, isUp ? 'rgba(34, 197, 94, 0.30)' : 'rgba(251, 113, 133, 0.30)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
 
     ctx.beginPath();
@@ -779,24 +788,24 @@
       else ctx.lineTo(px, py);
     }
     ctx.strokeStyle = lineCol;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.4;
     ctx.stroke();
   }
 
   function drawRightPriceTag(ctx, xRight, py, text, bgColor) {
     ctx.save();
-    ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = '700 10.5px "JetBrains Mono", ui-monospace, monospace';
     const tw = ctx.measureText(text).width;
-    const bw = Math.max(46, tw + 8);
-    const bh = 16;
+    const bw = Math.max(50, tw + 10);
+    const bh = 18;
     ctx.beginPath();
-    ctx.roundRect(xRight + 2, py - bh / 2, bw, bh, 3);
+    ctx.roundRect(xRight + 2, py - bh / 2, bw, bh, 4);
     ctx.fillStyle = bgColor;
     ctx.fill();
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, xRight + 6, py + 0.5);
+    ctx.fillText(text, xRight + 7, py + 0.5);
     ctx.restore();
   }
 
@@ -1021,6 +1030,7 @@
 
     const { start, end, count: n } = getVisibleSliceBounds();
     const rawSlice = series.candles.slice(start, end);
+    const labelSlice = gridState.dataset.labels.slice(start, end);
     if (!n) return;
 
     // Rebase % Return to the start of the visible window so panning/zooming shows move inside the window!
@@ -1049,22 +1059,19 @@
     headerPctEl.textContent = `${activePct >= 0 ? '+' : ''}${activePct.toFixed(1)}%`;
     headerPctEl.className = 'mini-pct mono ' + (isUp ? 'pos' : 'neg');
 
-    if (footerEl) {
-      if (localHover != null) {
-        footerEl.textContent = `O $${activeRaw.o.toFixed(2)} · H $${activeRaw.h.toFixed(2)} · L $${activeRaw.l.toFixed(2)} · C $${activeRaw.c.toFixed(2)}`;
-      } else {
-        let hiAll = -Infinity;
-        let loAll = Infinity;
-        for (let i = 0; i < n; i++) {
-          if (rawSlice[i].h > hiAll) hiAll = rawSlice[i].h;
-          if (rawSlice[i].l < loAll) loAll = rawSlice[i].l;
-        }
-        const printStr = gridState.dataset.isLive && series.realCount > 0 ? ` · ${series.realCount}p` : '';
-        footerEl.textContent = `Δ ${(series.delta >= 0 ? '+' : '') + series.delta.toFixed(2)} · IV ${series.iv.toFixed(0)}% · Rng $${loAll.toFixed(2)}–$${hiAll.toFixed(2)}${printStr}`;
-      }
+    let hiAll = -Infinity;
+    let loAll = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (rawSlice[i].h > hiAll) hiAll = rawSlice[i].h;
+      if (rawSlice[i].l < loAll) loAll = rawSlice[i].l;
     }
 
-    const pad = { top: 9, right: 52, bottom: 9, left: 6 };
+    if (footerEl) {
+      const printStr = gridState.dataset.isLive && series.realCount > 0 ? ` · ${series.realCount} prints` : '';
+      footerEl.textContent = `Δ ${(series.delta >= 0 ? '+' : '') + series.delta.toFixed(2)} · IV ${series.iv.toFixed(0)}% · H $${hiAll.toFixed(2)} / L $${loAll.toFixed(2)}${printStr}`;
+    }
+
+    const pad = { top: 12, right: 58, bottom: 20, left: 6 };
     const plotW = Math.max(10, w - pad.left - pad.right);
     const plotH = Math.max(10, h - pad.top - pad.bottom);
 
@@ -1081,69 +1088,86 @@
       maxV = Math.max(maxV, 0);
     }
     const span = Math.max(0.02, maxV - minV);
-    minV -= span * 0.1;
-    maxV += span * 0.12;
+    minV -= span * 0.08;
+    maxV += span * 0.1;
 
     const xToPx = (i) => pad.left + ((i + 0.5) / Math.max(1, n)) * plotW;
     const yToPx = (v) => pad.top + (1 - (v - minV) / (maxV - minV)) * plotH;
 
-    // 3 horizontal price guide lines + right-axis price ticks (skip tick if colliding with live tag!)
+    // 4 crisp horizontal price guide lines + brighter 11px right-axis price ticks
     const ac = candles[activeLocal];
     const hy = yToPx(ac.c);
 
-    ctx.font = '500 9.5px "JetBrains Mono", ui-monospace, monospace';
-    [maxV - span * 0.08, 0.5 * (minV + maxV), minV + span * 0.08].forEach((val) => {
+    ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
+    for (let k = 0; k <= 3; k++) {
+      const val = minV + ((maxV - minV) * k) / 3;
       const py = yToPx(val);
       ctx.beginPath();
       ctx.moveTo(pad.left, py);
       ctx.lineTo(pad.left + plotW, py);
-      ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.09)' : 'rgba(15, 23, 42, 0.08)';
+      ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.09)';
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      if (Math.abs(py - hy) > 13) {
-        ctx.fillStyle = '#64748b';
+      if (Math.abs(py - hy) > 15) {
+        ctx.fillStyle = isDark ? '#cbd5e1' : '#334155';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         const lbl = usePct ? `${val >= 0 ? '+' : ''}${val.toFixed(0)}%` : fmtAxisPrice(val);
         ctx.fillText(lbl, pad.left + plotW + 5, py);
       }
-    });
+    }
 
     // Opening baseline for visible window
     const baseVal = usePct ? 0 : winOpen;
     const basePy = yToPx(baseVal);
     ctx.save();
-    ctx.setLineDash([2, 3]);
+    ctx.setLineDash([3, 3]);
     ctx.beginPath();
     ctx.moveTo(pad.left, basePy);
     ctx.lineTo(pad.left + plotW, basePy);
-    ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.24)' : 'rgba(15, 23, 42, 0.20)';
+    ctx.strokeStyle = isDark ? 'rgba(226, 232, 240, 0.28)' : 'rgba(15, 23, 42, 0.24)';
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.restore();
 
-    // Subtle volume ticks along bottom 15%
+    // Subtle volume ticks along bottom 14%
     let maxVVol = 0;
     for (let i = 0; i < n; i++) if (candles[i].v > maxVVol) maxVVol = candles[i].v;
     if (maxVVol > 0) {
-      const vw = Math.max(1.5, (plotW / Math.max(1, n)) * 0.55);
+      const vw = Math.max(1.8, (plotW / Math.max(1, n)) * 0.55);
       for (let i = 0; i < n; i++) {
         if (!candles[i].v) continue;
-        const bh = (candles[i].v / maxVVol) * (plotH * 0.15);
-        ctx.fillStyle = candles[i].c >= candles[i].o ? 'rgba(16, 185, 129, 0.22)' : 'rgba(244, 63, 94, 0.22)';
+        const bh = (candles[i].v / maxVVol) * (plotH * 0.14);
+        ctx.fillStyle = candles[i].c >= candles[i].o ? 'rgba(34, 197, 94, 0.24)' : 'rgba(251, 113, 133, 0.24)';
         ctx.fillRect(xToPx(i) - vw / 2, pad.top + plotH - bh, vw, bh);
       }
     }
 
+    // Subtle vertical highlight column on hovered candle
+    const hx = xToPx(activeLocal);
+    if (localHover != null) {
+      const colW = Math.max(4, plotW / Math.max(1, n));
+      ctx.fillStyle = isDark ? 'rgba(56, 189, 248, 0.10)' : 'rgba(2, 132, 199, 0.08)';
+      ctx.fillRect(hx - colW / 2, pad.top, colW, plotH);
+    }
+
     if (gridState.chartStyle === 'candles') {
-      drawCandles(ctx, candles, xToPx, yToPx, plotW, isDark, gridState.dataset.isLive);
+      drawCandles(ctx, candles, xToPx, yToPx, plotW, isDark, gridState.dataset.isLive, pad.top + plotH);
     } else {
       drawLineSeries(ctx, candles, xToPx, yToPx, pad.top, plotH, isUp);
     }
 
-    // Synchronized Hover Crosshair & Right-Axis Live Price Pill
-    const hx = xToPx(activeLocal);
+    // Crisp X-axis time ticks right along the bottom of every option chart!
+    ctx.fillStyle = isDark ? '#94a3b8' : '#64748b';
+    ctx.font = '500 9.5px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textBaseline = 'top';
+    [0, Math.floor((n - 1) * 0.5), n - 1].forEach((idx, k) => {
+      ctx.textAlign = k === 0 ? 'left' : k === 2 ? 'right' : 'center';
+      ctx.fillText(labelSlice[idx] || '', xToPx(idx), pad.top + plotH + 5);
+    });
+
+    // Synchronized Hover Crosshair + Floating OHLC HUD Pill inside chart!
     if (localHover != null) {
       ctx.save();
       ctx.setLineDash([2, 2]);
@@ -1156,10 +1180,27 @@
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.restore();
+
+      const hud = `${labelSlice[activeLocal] || ''} · O ${activeRaw.o.toFixed(2)} H ${activeRaw.h.toFixed(2)} L ${activeRaw.l.toFixed(2)} C ${activeRaw.c.toFixed(2)}`;
+      ctx.save();
+      ctx.font = '600 10px "JetBrains Mono", ui-monospace, monospace';
+      const tw = ctx.measureText(hud).width;
+      ctx.beginPath();
+      ctx.roundRect(pad.left + 4, pad.top + 2, tw + 12, 18, 4);
+      ctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.90)' : 'rgba(255, 255, 255, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.25)' : 'rgba(15, 23, 42, 0.15)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(hud, pad.left + 10, pad.top + 11.5);
+      ctx.restore();
     }
 
     const tagTxt = usePct ? `${ac.c >= 0 ? '+' : ''}${ac.c.toFixed(0)}%` : fmtAxisPrice(ac.c);
-    drawRightPriceTag(ctx, pad.left + plotW, hy, tagTxt, isUp ? '#059669' : '#e11d48');
+    drawRightPriceTag(ctx, pad.left + plotW, hy, tagTxt, isUp ? '#16a34a' : '#e11d48');
   }
 
   function renderLeverageComparison() {
@@ -1500,7 +1541,7 @@
       cWrap.className = 'mini-canvas-wrap';
       const canvas = document.createElement('canvas');
       cWrap.appendChild(canvas);
-      attachChartInteractions(canvas, 6, 52, false);
+      attachChartInteractions(canvas, 6, 58, false);
 
       const foot = document.createElement('div');
       foot.className = 'mini-foot mono';
@@ -1759,6 +1800,29 @@
       $('btnGridStyleCandles').classList.remove('active');
       scheduleRedrawAll();
     });
+
+    if ($('btnGridSizeNormal') && $('btnGridSizeTall')) {
+      $('btnGridSizeNormal').addEventListener('click', () => {
+        gridState.chartSize = 'normal';
+        $('btnGridSizeNormal').classList.add('active');
+        $('btnGridSizeTall').classList.remove('active');
+        $('strikeGridView').classList.remove('tall-charts');
+        requestAnimationFrame(() => {
+          scheduleRedrawAll();
+          centerAtmStrike(false);
+        });
+      });
+      $('btnGridSizeTall').addEventListener('click', () => {
+        gridState.chartSize = 'tall';
+        $('btnGridSizeTall').classList.add('active');
+        $('btnGridSizeNormal').classList.remove('active');
+        $('strikeGridView').classList.add('tall-charts');
+        requestAnimationFrame(() => {
+          scheduleRedrawAll();
+          centerAtmStrike(false);
+        });
+      });
+    }
 
     $('btnGridScalePrice').addEventListener('click', () => {
       gridState.scaleMode = 'price';
