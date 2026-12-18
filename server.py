@@ -408,32 +408,49 @@ def alpaca_get_chain(symbol: str, cfg: dict[str, Any], expiration: str | None = 
 def alpaca_get_history(
     symbol: str,
     cfg: dict[str, Any],
-    timeframe_key: str = "5D",
+    timeframe_key: str = "1M_LIVE",
     expiration: str | None = None,
-    strike_count: int = 7,
+    strike_count: int = 19,
+    session_date: str | None = None,
 ) -> dict[str, Any]:
-    """Fetch aligned historical stock bars (SIP/IEX) + bulk OPRA option bars for N strikes around ATM."""
+    """Fetch aligned historical stock bars (SIP/IEX) + bulk OPRA option bars for N strikes around ATM.
+    When session_date (YYYY-MM-DD) is provided for intraday timeframes, fetches that exact trading day's
+    regular market session (9:30 AM - 4:00 PM ET) and centers strikes on that day's stock price."""
     sym = symbol.upper().strip()
     headers = alpaca_headers(cfg)
     chain = alpaca_get_chain(sym, cfg, expiration)
     spot = chain["spot"]
 
     tf_map = {
-        "1M_30": ("1Min", 4, 1, 45),     # Last 45 1-min candles (zoomed-in intraday)
-        "1M_LIVE": ("1Min", 4, 1, 390),  # Full 1-min regular session
-        "1D": ("5Min", 6, 1, 100),       # 5-min intraday session
-        "15M": ("15Min", 7, 2, 100),     # 2-day 15-min candles
-        "5D": ("30Min", 12, 5, 140),     # 5-day 30-min candles
-        "1M": ("1Hour", 36, 22, 160),    # 1-month hourly candles
-        "3M": ("1Day", 100, 66, 120),    # 3-month daily candles
+        "1M_30": ("1Min", 4, 1, 390),
+        "1M_LIVE": ("1Min", 4, 1, 390),
+        "1D": ("5Min", 6, 1, 120),
+        "15M": ("15Min", 7, 2, 120),
+        "5D": ("30Min", 12, 5, 160),
+        "1M": ("1Hour", 36, 22, 180),
+        "3M": ("1Day", 100, 66, 120),
     }
     tf_norm = timeframe_key.upper()
-    bar_tf, lookback_days, keep_sessions, max_bars = tf_map.get(tf_norm, ("1Min", 4, 1, 45))
+    bar_tf, lookback_days, keep_sessions, max_bars = tf_map.get(tf_norm, ("1Min", 4, 1, 390))
+
+    today_str = datetime.date.today().isoformat()
+    norm_date = normalize_date(session_date) if session_date else None
+    is_historical_day = bool(
+        norm_date
+        and len(norm_date) == 10
+        and norm_date < today_str
+        and tf_norm in ("1M_30", "1M_LIVE", "1D", "15M")
+    )
 
     now_utc = datetime.datetime.now(datetime.timezone.utc)
-    start_dt = now_utc - datetime.timedelta(days=lookback_days)
-    start_iso = start_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    end_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if is_historical_day and norm_date:
+        # Query full day UTC window covering both EDT (13:30-20:00Z) and EST (14:30-21:00Z)
+        start_iso = f"{norm_date}T13:00:00Z"
+        end_iso = f"{norm_date}T21:15:00Z"
+    else:
+        start_dt = now_utc - datetime.timedelta(days=lookback_days)
+        start_iso = start_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        end_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     # 1. Fetch underlying stock historical bars (SIP with IEX fallback)
     feeds = [cfg["alpacaStockFeed"]]
@@ -451,14 +468,14 @@ def alpaca_get_history(
             "feed": feed,
             "adjustment": "raw",
             "limit": "1000",
-            "sort": "desc",
+            "sort": "asc" if is_historical_day else "desc",
         })
         url = f"https://data.alpaca.markets/v2/stocks/{urllib.parse.quote(sym)}/bars?{qs}"
         try:
             data = http_get_json(url, headers=headers, timeout=10.0)
             bars = (data or {}).get("bars") or []
             if bars:
-                stock_bars = list(reversed(bars))
+                stock_bars = bars if is_historical_day else list(reversed(bars))
                 used_feed = feed
                 break
         except Exception as e:
@@ -468,26 +485,39 @@ def alpaca_get_history(
             raise
 
     if not stock_bars:
+        if is_historical_day and norm_date:
+            raise RuntimeError(f"No trading bars found for {sym} on {norm_date} (weekend or market holiday).")
         raise RuntimeError(str(last_err or f"No historical stock bars returned for {sym} ({timeframe_key})"))
 
     # Filter to regular market session / last N distinct trading dates
-    if tf_norm in ("1M_30", "1M_LIVE", "1D", "15M", "5D"):
+    if is_historical_day:
+        # Filter strictly to regular market hours (9:30 AM - 4:00 PM ET)
+        # Dec-Feb is EST (14:30-21:00Z); Mar-Nov is EDT (13:30-20:00Z)
+        month = int(norm_date[5:7]) if norm_date else 1
+        rth_start, rth_end = ("13:30", "20:05") if 4 <= month <= 10 else ("14:30", "21:05")
+        rth = [b for b in stock_bars if rth_start <= str(b.get("t", ""))[11:16] <= rth_end]
+        if len(rth) >= 2:
+            stock_bars = rth
+    elif tf_norm in ("1M_30", "1M_LIVE", "1D", "15M", "5D"):
         dates = sorted({str(b.get("t", ""))[:10] for b in stock_bars if b.get("t")})
         keep_dates = set(dates[-keep_sessions:])
         stock_bars = [b for b in stock_bars if str(b.get("t", ""))[:10] in keep_dates]
 
-        # For intraday 1m / 5m / 15m views, prefer regular market hours (9:30 AM - 4:00 PM ET)
-        # once regular session bars exist so pre-market doesn't crowd out live trading
         if tf_norm in ("1M_30", "1M_LIVE", "1D", "15M") and stock_bars:
-            rth = [b for b in stock_bars if "13:30" <= str(b.get("t", ""))[11:16] <= "21:05"]
+            month = int(str(stock_bars[-1].get("t", "2026-01-01"))[5:7])
+            rth_start, rth_end = ("13:30", "20:05") if 4 <= month <= 10 else ("14:30", "21:05")
+            rth = [b for b in stock_bars if rth_start <= str(b.get("t", ""))[11:16] <= rth_end]
             if len(rth) >= 2:
                 stock_bars = rth
 
-    # Slice to the most recent max_bars candles (preserves exact 1m granularity without skipping bars!)
     if len(stock_bars) > max_bars:
         stock_bars = stock_bars[-max_bars:]
 
-    # 2. Pick N strikes closest to current spot from the chain
+    # Reference price to center strikes around: use that historical day's close when viewing a past day!
+    ref_spot = float(stock_bars[-1]["c"]) if is_historical_day else spot
+    actual_session_date = str(stock_bars[-1].get("t", ""))[:10]
+
+    # 2. Pick N strikes closest to ref_spot from the chain
     by_strike: dict[float, dict[str, Any]] = {}
     for c in chain.get("contracts") or []:
         k = float(c["strike"])
@@ -499,9 +529,9 @@ def alpaca_get_history(
             by_strike[k]["put"] = c
 
     all_strikes = sorted(by_strike.keys())
-    strike_count = max(3, min(11, int(strike_count)))
+    strike_count = max(5, min(25, int(strike_count)))
     if len(all_strikes) > strike_count:
-        all_strikes.sort(key=lambda k: abs(k - spot))
+        all_strikes.sort(key=lambda k: abs(k - ref_spot))
         chosen_strikes = sorted(all_strikes[:strike_count])
     else:
         chosen_strikes = all_strikes
@@ -586,7 +616,10 @@ def alpaca_get_history(
         "feed": used_feed,
         "optionsFeed": chain.get("optionsFeed", cfg["alpacaOptionsFeed"]),
         "symbol": sym,
-        "spot": spot,
+        "spot": ref_spot if is_historical_day else spot,
+        "liveSpot": spot,
+        "isHistoricalDay": is_historical_day,
+        "sessionDate": actual_session_date,
         "prevClose": chain.get("prevClose"),
         "change": chain.get("change", 0),
         "changePct": chain.get("changePct", 0),
@@ -703,13 +736,14 @@ class OptVizHandler(SimpleHTTPRequestHandler):
 
             if parsed.path == "/api/history":
                 sym = (qs.get("symbol") or [""])[0].strip().upper()
-                tf = (qs.get("timeframe") or ["5D"])[0].strip().upper()
+                tf = (qs.get("timeframe") or ["1M_LIVE"])[0].strip().upper()
                 exp = (qs.get("expiration") or [None])[0]
-                strikes_n = int((qs.get("strikes") or ["7"])[0] or "7")
+                strikes_n = int((qs.get("strikes") or ["19"])[0] or "19")
+                session_date = (qs.get("date") or [None])[0]
                 if not sym:
                     self.send_json(400, {"error": "Missing symbol parameter"})
                     return
-                self.send_json(200, alpaca_get_history(sym, cfg, tf, exp, strikes_n))
+                self.send_json(200, alpaca_get_history(sym, cfg, tf, exp, strikes_n, session_date))
                 return
 
             self.send_json(404, {"error": f"Unknown API endpoint: {parsed.path}"})

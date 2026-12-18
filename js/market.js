@@ -362,28 +362,49 @@
     };
   }
 
-  async function directAlpacaHistory(symbol, timeframeKey = '5D', expiration = null, strikeCount = 7) {
+  async function directAlpacaHistory(
+    symbol,
+    timeframeKey = '1M_LIVE',
+    expiration = null,
+    strikeCount = 19,
+    sessionDate = null
+  ) {
     const sym = symbol.trim().toUpperCase();
     const cfg = loadLocalBrowserConfig();
     const chain = await directAlpacaChain(sym, expiration);
     const spot = chain.spot;
 
     const tfMap = {
-      '1M_30': { barTf: '1Min', lookbackDays: 4, keepSessions: 1, maxBars: 45 },
+      '1M_30': { barTf: '1Min', lookbackDays: 4, keepSessions: 1, maxBars: 390 },
       '1M_LIVE': { barTf: '1Min', lookbackDays: 4, keepSessions: 1, maxBars: 390 },
-      '1D': { barTf: '5Min', lookbackDays: 6, keepSessions: 1, maxBars: 100 },
-      '15M': { barTf: '15Min', lookbackDays: 7, keepSessions: 2, maxBars: 100 },
-      '5D': { barTf: '30Min', lookbackDays: 12, keepSessions: 5, maxBars: 140 },
-      '1M': { barTf: '1Hour', lookbackDays: 36, keepSessions: 22, maxBars: 160 },
+      '1D': { barTf: '5Min', lookbackDays: 6, keepSessions: 1, maxBars: 120 },
+      '15M': { barTf: '15Min', lookbackDays: 7, keepSessions: 2, maxBars: 120 },
+      '5D': { barTf: '30Min', lookbackDays: 12, keepSessions: 5, maxBars: 160 },
+      '1M': { barTf: '1Hour', lookbackDays: 36, keepSessions: 22, maxBars: 180 },
       '3M': { barTf: '1Day', lookbackDays: 100, keepSessions: 66, maxBars: 120 },
     };
     const tfNorm = timeframeKey.toUpperCase();
-    const tfCfg = tfMap[tfNorm] || tfMap['1M_30'];
+    const tfCfg = tfMap[tfNorm] || tfMap['1M_LIVE'];
+
+    const todayStr = todayIso();
+    const normDate = sessionDate ? normalizeDate(sessionDate) : null;
+    const isHistoricalDay = Boolean(
+      normDate &&
+        normDate.length === 10 &&
+        normDate < todayStr &&
+        (tfNorm === '1M_30' || tfNorm === '1M_LIVE' || tfNorm === '1D' || tfNorm === '15M')
+    );
 
     const now = new Date();
-    const startDt = new Date(now.getTime() - tfCfg.lookbackDays * 24 * 60 * 60 * 1000);
-    const startIso = startDt.toISOString();
-    const endIso = now.toISOString();
+    let startIso, endIso;
+    if (isHistoricalDay) {
+      startIso = `${normDate}T13:00:00Z`;
+      endIso = `${normDate}T21:15:00Z`;
+    } else {
+      const startDt = new Date(now.getTime() - tfCfg.lookbackDays * 24 * 60 * 60 * 1000);
+      startIso = startDt.toISOString();
+      endIso = now.toISOString();
+    }
 
     // 1. Underlying stock bars
     const feeds = [cfg.alpacaStockFeed];
@@ -400,14 +421,14 @@
         feed,
         adjustment: 'raw',
         limit: '1000',
-        sort: 'desc',
+        sort: isHistoricalDay ? 'asc' : 'desc',
       });
       const url = `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(sym)}/bars?${qs.toString()}`;
       try {
         const data = await directAlpacaJson(url);
         const bars = (data && data.bars) || [];
         if (bars.length > 0) {
-          stockBars = bars.slice().reverse();
+          stockBars = isHistoricalDay ? bars : bars.slice().reverse();
           usedFeed = feed;
           break;
         }
@@ -420,17 +441,32 @@
     }
 
     if (!stockBars.length) {
+      if (isHistoricalDay) {
+        throw new Error(`No trading bars found for ${sym} on ${normDate} (weekend or market holiday).`);
+      }
       throw new Error(lastErr ? lastErr.message : `No historical stock bars returned for ${sym} (${timeframeKey})`);
     }
 
-    if (tfNorm === '1M_30' || tfNorm === '1M_LIVE' || tfNorm === '1D' || tfNorm === '15M' || tfNorm === '5D') {
+    if (isHistoricalDay) {
+      const month = parseInt(normDate.slice(5, 7), 10) || 1;
+      const rthStart = month >= 4 && month <= 10 ? '13:30' : '14:30';
+      const rthEnd = month >= 4 && month <= 10 ? '20:05' : '21:05';
+      const rth = stockBars.filter((b) => {
+        const hm = String(b.t || '').slice(11, 16);
+        return hm >= rthStart && hm <= rthEnd;
+      });
+      if (rth.length >= 2) stockBars = rth;
+    } else if (tfNorm === '1M_30' || tfNorm === '1M_LIVE' || tfNorm === '1D' || tfNorm === '15M' || tfNorm === '5D') {
       const dates = Array.from(new Set(stockBars.map((b) => String(b.t || '').slice(0, 10)))).sort();
       const keep = new Set(dates.slice(-tfCfg.keepSessions));
       stockBars = stockBars.filter((b) => keep.has(String(b.t || '').slice(0, 10)));
       if ((tfNorm === '1M_30' || tfNorm === '1M_LIVE' || tfNorm === '1D' || tfNorm === '15M') && stockBars.length) {
+        const month = parseInt(String(stockBars[stockBars.length - 1].t || '2026-01-01').slice(5, 7), 10) || 1;
+        const rthStart = month >= 4 && month <= 10 ? '13:30' : '14:30';
+        const rthEnd = month >= 4 && month <= 10 ? '20:05' : '21:05';
         const rth = stockBars.filter((b) => {
           const hm = String(b.t || '').slice(11, 16);
-          return hm >= '13:30' && hm <= '21:05';
+          return hm >= rthStart && hm <= rthEnd;
         });
         if (rth.length >= 2) stockBars = rth;
       }
@@ -440,7 +476,10 @@
       stockBars = stockBars.slice(-tfCfg.maxBars);
     }
 
-    // 2. Pick N strikes closest to spot
+    const refSpot = isHistoricalDay ? Number(stockBars[stockBars.length - 1].c) : spot;
+    const actualSessionDate = String(stockBars[stockBars.length - 1].t || '').slice(0, 10);
+
+    // 2. Pick N strikes closest to refSpot
     const byStrike = new Map();
     (chain.contracts || []).forEach((c) => {
       if (!byStrike.has(c.strike)) byStrike.set(c.strike, { strike: c.strike, call: null, put: null });
@@ -450,9 +489,9 @@
     });
 
     let allStrikes = Array.from(byStrike.keys()).sort((a, b) => a - b);
-    const nStrikes = Math.max(3, Math.min(11, strikeCount));
+    const nStrikes = Math.max(5, Math.min(25, strikeCount));
     if (allStrikes.length > nStrikes) {
-      allStrikes = [...allStrikes].sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot)).slice(0, nStrikes).sort((a, b) => a - b);
+      allStrikes = [...allStrikes].sort((a, b) => Math.abs(a - refSpot) - Math.abs(b - refSpot)).slice(0, nStrikes).sort((a, b) => a - b);
     }
 
     const occSyms = [];
@@ -513,7 +552,10 @@
       feed: usedFeed,
       optionsFeed: chain.optionsFeed || cfg.alpacaOptionsFeed,
       symbol: sym,
-      spot,
+      spot: isHistoricalDay ? refSpot : spot,
+      liveSpot: spot,
+      isHistoricalDay,
+      sessionDate: actualSessionDate,
       prevClose: chain.prevClose,
       change: chain.change || 0,
       changePct: chain.changePct || 0,
@@ -590,7 +632,13 @@
     return directAlpacaChain(symbol, expiration);
   }
 
-  async function fetchHistory(symbol, timeframe = '5D', expiration = null, strikes = 7) {
+  async function fetchHistory(
+    symbol,
+    timeframe = '1M_LIVE',
+    expiration = null,
+    strikes = 19,
+    sessionDate = null
+  ) {
     if (marketState.mode === 'proxy') {
       const qs = new URLSearchParams({
         symbol: symbol.trim().toUpperCase(),
@@ -598,9 +646,10 @@
         strikes: String(strikes),
       });
       if (expiration) qs.set('expiration', expiration);
+      if (sessionDate) qs.set('date', sessionDate);
       return proxyFetch('/api/history?' + qs.toString());
     }
-    return directAlpacaHistory(symbol, timeframe, expiration, strikes);
+    return directAlpacaHistory(symbol, timeframe, expiration, strikes, sessionDate);
   }
 
   async function saveConfig(payload) {

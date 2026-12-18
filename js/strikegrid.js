@@ -1,33 +1,64 @@
 /**
  * OptViz Multi-Strike Options Performance Grid ("Strike Grid View")
- * 3-Column Synchronized Layout:
- *   - Left:   Separate OHLC Candlestick / Line mini-charts for each Call strike (High -> Low)
- *   - Center: Underlying Stock OHLC Candlestick / Line chart on exact same timeframe + Strike Leverage Bars
- *   - Right:  Separate OHLC Candlestick / Line mini-charts for each Put strike (High -> Low)
+ * TradingView-style 3-Column Synchronized Layout:
+ *   - Left:   Scrollable ~19-strike Call ladder (148px tall OHLC candlestick / line charts)
+ *   - Center: Pinned Underlying Stock chart + Interactive Time Range Scrubber/Zoom Bar + Strike Leverage Bars
+ *   - Right:  Scroll-synced ~19-strike Put ladder aligned 1-to-1 with Calls
  *
- * Features:
- *  - Granular intraday timeframes: 1m (45m zoomed), 1m (1D session), 5m, 15m, 5D, 1M
- *  - Candlesticks | Line toggle with real Alpaca SIP + bulk OPRA OHLCV bars
- *  - Right-hand Y-axis price ticks + live price pill on every mini-chart
- *  - Real OPRA printed candles rendered solid; BS-estimated gap-fill candles rendered translucent/hollow
- *  - Synchronized crosshair + live O/H/L/C readout across all charts simultaneously
+ * Interactive Controls:
+ *  - Drag horizontally on ANY chart (Stock, Call, or Put) to pan smoothly across the day
+ *  - Mouse wheel on Center Stock chart (or +/- / Scrubber handles) to zoom candles (20 -> full day)
+ *  - Scroll vertically on Calls or Puts to browse all ~19 strikes in lockstep; click Center ATM anytime
+ *  - Smooth OPRA-calibrated bridging eliminates double-track jumping on quiet minutes
  */
 (function (global) {
   'use strict';
 
   const $ = (id) => document.getElementById(id);
 
+  function todayIso() {
+    const d = new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  function shiftTradingDay(isoStr, dir) {
+    const p = String(isoStr || todayIso()).split('-').map(Number);
+    const d = new Date(p[0], p[1] - 1, p[2]);
+    do {
+      d.setDate(d.getDate() + dir);
+    } while (d.getDay() === 0 || d.getDay() === 6);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const res = `${yyyy}-${mm}-${dd}`;
+    const today = todayIso();
+    return res > today ? today : res;
+  }
+
+  function formatShortDate(isoStr) {
+    if (!isoStr || isoStr.length < 10) return '';
+    const p = isoStr.split('-').map(Number);
+    const d = new Date(p[0], p[1] - 1, p[2]);
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+
   const gridState = {
     active: false,
     sourceMode: 'sim', // 'live' | 'sim'
-    timeframe: '1M_30', // '1M_30' | '1M_LIVE' | '1D' | '15M' | '5D' | '1M'
-    strikeCount: 7, // 5 | 7 | 9
+    timeframe: '1M_LIVE', // '1M_LIVE' (1m) | '1D' (5m) | '15M' | '5D' | '1M'
+    sessionDate: todayIso(),
+    strikeCount: 19,
     chartStyle: 'candles', // 'candles' | 'line'
     scaleMode: 'price', // 'price' | 'pct'
-    optPricingMode: 'hybrid', // 'hybrid' | 'bs'
+    optPricingMode: 'hybrid', // 'hybrid' (OPRA calibrated) | 'bs'
     simPreset: 'rally',
     seed: 42,
-    hoverIdx: null,
+    hoverIdx: null, // global index into dataset [0 .. totalN - 1]
+    viewStart: 0, // left edge index of visible zoom window
+    viewCount: 65, // number of visible bars in zoom window
     loading: false,
     livePayload: null,
     dataset: null,
@@ -35,10 +66,15 @@
 
   let miniCanvasRegistry = [];
   let renderRaf = null;
+  let syncingScroll = false;
 
   // -------------------------------------------------------------------------
   // HELPERS
   // -------------------------------------------------------------------------
+
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
 
   function mulberry32(a) {
     return function () {
@@ -59,8 +95,8 @@
     if (spot < 30) return 1;
     if (spot < 80) return 2.5;
     if (spot < 250) return 5;
-    if (spot < 600) return 10;
-    return 15;
+    if (spot < 600) return 5;
+    return 5;
   }
 
   function fmtTimeLabel(isoOrDate, tf) {
@@ -81,20 +117,123 @@
 
   function fmtAxisPrice(v) {
     if (Math.abs(v) >= 100) return '$' + v.toFixed(1);
-    if (Math.abs(v) >= 10) return '$' + v.toFixed(2);
     return '$' + v.toFixed(2);
   }
 
   function tfLabelHuman(tf) {
-    const map = {
-      '1M_30': '1m (Last 45m)',
-      '1M_LIVE': '1m (Today)',
-      '1D': '5m (1D)',
-      '15M': '15m (2D)',
-      '5D': '30m (5D)',
-      '1M': '1h (1M)',
-    };
-    return map[tf] || tf;
+    const isHist = gridState.sessionDate && gridState.sessionDate < todayIso();
+    const dayTag = isHist ? formatShortDate(gridState.sessionDate) : 'Today';
+    if (tf === '1M_LIVE' || tf === '1M_30') return `1m · ${dayTag}`;
+    if (tf === '1D') return `5m · ${dayTag}`;
+    if (tf === '15M') return `15m · ${dayTag}`;
+    if (tf === '5D') return '30m (5D)';
+    if (tf === '1M') return '1h (1M)';
+    return tf;
+  }
+
+  function etMinutesFromIso(isoStr) {
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return -1;
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(d);
+      const hh = parseInt(parts.find((p) => p.type === 'hour')?.value || '0', 10);
+      const mm = parseInt(parts.find((p) => p.type === 'minute')?.value || '0', 10);
+      return (hh === 24 ? 0 : hh) * 60 + mm;
+    } catch (_) {
+      return d.getHours() * 60 + d.getMinutes();
+    }
+  }
+
+  function getVisibleSliceBounds() {
+    const ds = gridState.dataset;
+    const total = ds ? ds.stockCandles.length : 0;
+    if (total <= 1) return { start: 0, end: total, count: total, total };
+    const minCount = Math.min(total, 18);
+    const count = clamp(Math.round(gridState.viewCount), minCount, total);
+    const start = clamp(Math.round(gridState.viewStart), 0, Math.max(0, total - count));
+    return { start, end: start + count, count, total };
+  }
+
+  function setViewport(start, count) {
+    const ds = gridState.dataset;
+    if (!ds || !ds.stockCandles.length) return;
+    const total = ds.stockCandles.length;
+    const minCount = Math.min(total, 18);
+    const nextCount = clamp(Math.round(count), minCount, total);
+    const nextStart = clamp(Math.round(start), 0, Math.max(0, total - nextCount));
+    gridState.viewCount = nextCount;
+    gridState.viewStart = nextStart;
+    updateZoomReadout();
+    scheduleRedrawAll();
+  }
+
+  function zoomViewportAround(factor, anchorFrac = 0.5) {
+    const ds = gridState.dataset;
+    if (!ds || !ds.stockCandles.length) return;
+    const { start, count, total } = getVisibleSliceBounds();
+    const minCount = Math.min(total, 18);
+    const nextCount = clamp(Math.round(count * factor), minCount, total);
+    if (nextCount === count) return;
+    const anchorIdx = start + count * anchorFrac;
+    const nextStart = Math.round(anchorIdx - nextCount * anchorFrac);
+    setViewport(nextStart, nextCount);
+  }
+
+  function resetDefaultViewport(preset = 'auto') {
+    const ds = gridState.dataset;
+    if (!ds || !ds.stockCandles.length) return;
+    const total = ds.stockCandles.length;
+
+    if (preset === 'full') {
+      setViewport(0, total);
+      return;
+    }
+    if (preset === 'last45') {
+      const c = Math.min(total, 50);
+      setViewport(Math.max(0, total - c), c);
+      return;
+    }
+    if (preset === 'open' || preset === 'midday' || preset === 'close') {
+      const bounds = { open: [570, 660], midday: [660, 840], close: [840, 965] }[preset];
+      let first = -1;
+      let last = -1;
+      for (let i = 0; i < total; i++) {
+        const m = etMinutesFromIso(ds.times[i]);
+        if (m >= bounds[0] && m <= bounds[1]) {
+          if (first === -1) first = i;
+          last = i;
+        }
+      }
+      if (first !== -1 && last - first >= 5) {
+        setViewport(first, last - first + 1);
+        return;
+      }
+    }
+
+    // Auto default: show ~65 crisp, readable candles (at the end of session on Today, or opening 90m on past full day!)
+    if (total > 95) {
+      if (ds.isHistoricalDay) {
+        setViewport(0, Math.min(total, 90)); // Start at 9:30 AM Open so user can drag right through the day!
+      } else {
+        setViewport(total - 65, 65);
+      }
+    } else {
+      setViewport(0, total);
+    }
+  }
+
+  function updateZoomReadout() {
+    const el = $('gridZoomLabel');
+    if (!el || !gridState.dataset) return;
+    const { start, end, count, total } = getVisibleSliceBounds();
+    const t0 = gridState.dataset.labels[start] || '';
+    const t1 = gridState.dataset.labels[Math.max(0, end - 1)] || '';
+    el.textContent = `${count}/${total} bars · ${t0} → ${t1}`;
   }
 
   // -------------------------------------------------------------------------
@@ -106,14 +245,13 @@
     const appState = global.OptViz.App.getState();
 
     const tfMeta = {
-      '1M_30': { spanDays: 45 / 1440, stepMin: 1, nPts: 45 },
-      '1M_LIVE': { spanDays: 90 / 1440, stepMin: 1, nPts: 75 },
-      '1D': { spanDays: 1, stepMin: 5, nPts: 60 },
+      '1M_LIVE': { spanDays: 1, stepMin: 1, nPts: 180 },
+      '1D': { spanDays: 1, stepMin: 5, nPts: 78 },
       '15M': { spanDays: 2, stepMin: 15, nPts: 56 },
-      '5D': { spanDays: 5, stepMin: 30, nPts: 60 },
-      '1M': { spanDays: 22, stepMin: 60, nPts: 60 },
+      '5D': { spanDays: 5, stepMin: 30, nPts: 65 },
+      '1M': { spanDays: 22, stepMin: 60, nPts: 66 },
     };
-    const meta = tfMeta[gridState.timeframe] || tfMeta['1M_30'];
+    const meta = tfMeta[gridState.timeframe] || tfMeta['1M_LIVE'];
     const { spanDays, stepMin, nPts } = meta;
 
     const endSpot = Math.max(5, appState.S || 100);
@@ -132,26 +270,26 @@
     const seed = gridState.simPreset === 'random' ? gridState.seed : presetSeeds[gridState.simPreset] || 101;
     const rng = mulberry32(seed);
 
-    const tfVol = (baseIvPct / 100) * Math.sqrt(Math.max(spanDays, 0.2) / 252);
-    const moveScale = Math.max(0.014, Math.min(0.22, tfVol * 1.45));
+    const tfVol = (baseIvPct / 100) * Math.sqrt(Math.max(spanDays, 0.4) / 252);
+    const moveScale = Math.max(0.018, Math.min(0.22, tfVol * 1.45));
 
     const closesRaw = new Float64Array(nPts);
     let cur = 0;
-    const gapIdx = Math.floor(nPts * 0.58);
+    const gapIdx = Math.floor(nPts * 0.52);
 
     for (let i = 0; i < nPts; i++) {
       const u = i / Math.max(1, nPts - 1);
-      const noise = gauss(rng) * (moveScale * 0.16);
+      const noise = gauss(rng) * (moveScale * 0.14);
 
       if (gridState.simPreset === 'rally') {
-        cur += (moveScale * 1.15) / nPts + noise * 0.8 + Math.sin(u * Math.PI * 3.5) * (moveScale * 0.015);
+        cur += (moveScale * 1.15) / nPts + noise * 0.8 + Math.sin(u * Math.PI * 4) * (moveScale * 0.012);
       } else if (gridState.simPreset === 'selloff') {
         cur += (-moveScale * 1.15) / nPts + noise * 0.85;
       } else if (gridState.simPreset === 'v_reversal') {
         const slope = u < 0.48 ? -moveScale * 2.2 : moveScale * 2.7;
         cur += slope / nPts + noise * 0.7;
       } else if (gridState.simPreset === 'choppy') {
-        cur = Math.sin(u * Math.PI * 5) * (moveScale * 0.25) + noise * 1.4;
+        cur = Math.sin(u * Math.PI * 6) * (moveScale * 0.28) + noise * 1.3;
       } else if (gridState.simPreset === 'earnings_gap') {
         cur += i === gapIdx ? moveScale * 1.15 : noise * 0.45;
       } else {
@@ -170,14 +308,13 @@
 
     for (let i = 0; i < nPts; i++) {
       const cl = Math.max(1, endSpot * Math.exp(closesRaw[i] - offset));
-      const op = i === 0 ? cl * (1 - gauss(rng) * 0.0012) : prevClose;
+      const op = i === 0 ? cl * (1 - gauss(rng) * 0.001) : prevClose;
       const bodyHi = Math.max(op, cl);
       const bodyLo = Math.min(op, cl);
-      const wickMag = Math.abs(cl - op) * (0.4 + rng() * 0.9) + cl * (moveScale * 0.045) * rng();
-      const hi = bodyHi + wickMag * (0.4 + rng() * 0.7);
-      const lo = Math.max(0.5, bodyLo - wickMag * (0.4 + rng() * 0.7));
-      const vSpike = gridState.simPreset === 'earnings_gap' && i === gapIdx ? 3.5 : 1;
-      const vol = Math.round((40 + rng() * 80) * vSpike);
+      const wickMag = Math.abs(cl - op) * (0.4 + rng() * 0.8) + cl * (moveScale * 0.035) * rng();
+      const hi = bodyHi + wickMag * (0.4 + rng() * 0.6);
+      const lo = Math.max(0.5, bodyLo - wickMag * (0.4 + rng() * 0.6));
+      const vol = Math.round((40 + rng() * 80) * (gridState.simPreset === 'earnings_gap' && i === gapIdx ? 3.5 : 1));
 
       stockCandles[i] = {
         o: Number(op.toFixed(2)),
@@ -233,10 +370,15 @@
           const pc = priceAt(sc.c, barDte, sigma);
           const pHiS = priceAt(sc.h, barDte, sigma);
           const pLoS = priceAt(sc.l, barDte, sigma);
-          const ph = Math.max(po, pc, pHiS, pLoS);
-          const pl = Math.min(po, pc, pHiS, pLoS);
 
-          candles[i] = { o: po, h: ph, l: pl, c: pc, v: sc.v, isReal: true };
+          candles[i] = {
+            o: po,
+            h: Math.max(po, pc, pHiS, pLoS),
+            l: Math.min(po, pc, pHiS, pLoS),
+            c: pc,
+            v: sc.v,
+            isReal: true,
+          };
           const mLast = M.priceLeg({ type: right, S: sc.c, K: strike, T: barDte / 365, sigma, r, q });
           lastDelta = mLast.delta;
           lastIv = sigma * 100;
@@ -266,7 +408,6 @@
           realCount: nPts,
           open: candles[0].o,
           close: candles[nPts - 1].c,
-          changePct: pctCandles[nPts - 1].c,
           delta: lastDelta,
           iv: lastIv,
         };
@@ -294,6 +435,7 @@
     return {
       symbol: ($('tickerInput')?.value || '').trim().toUpperCase() || 'SIM',
       isLive: false,
+      isHistoricalDay: false,
       feedLabel: `${presetNames[gridState.simPreset] || 'Simulated'} (${tfLabelHuman(gridState.timeframe)})`,
       expiration: appState.anchorExpDate || `${Math.round(endDte)} DTE`,
       expirations: [],
@@ -306,7 +448,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // LIVE ALPACA SIP + BULK OPRA OHLC DATASET
+  // LIVE ALPACA SIP + BULK OPRA DATASET (with smooth OPRA-calibrated bridging!)
   // -------------------------------------------------------------------------
 
   function buildLiveDataset(payload) {
@@ -318,6 +460,8 @@
     const sBars = payload.stockBars || [];
     if (!sBars.length) return buildSimulatedDataset();
 
+    const isHistDay = Boolean(payload.isHistoricalDay);
+
     const times = sBars.map((b) => b.t);
     const labels = sBars.map((b) => fmtTimeLabel(b.t, payload.timeframe));
     const stockCandles = sBars.map((b) => {
@@ -328,9 +472,10 @@
       return { o, h, l, c, v: Number(b.v || 0) };
     });
 
-    // Append/update live SIP mid-candle tick if spot differs from latest closed bar
+    // Only append live SIP mid-candle tick on Today (never on a historical past day!)
     const lastBar = stockCandles[stockCandles.length - 1];
-    const hasLiveTick = payload.spot > 0 && Math.abs(payload.spot - lastBar.c) > 0.005;
+    const hasLiveTick =
+      !isHistDay && payload.spot > 0 && Math.abs(payload.spot - lastBar.c) > 0.005;
     if (hasLiveTick) {
       const liveS = Number(payload.spot);
       times.push(new Date().toISOString());
@@ -347,7 +492,9 @@
     const nPts = stockCandles.length;
     const stockEpochs = times.map((t) => new Date(t).getTime());
     const expDate = payload.selectedExpiration;
-    const expEpoch = expDate ? new Date(expDate + 'T21:00:00Z').getTime() : stockEpochs[nPts - 1] + 14 * 86400000;
+    const expEpoch = expDate
+      ? new Date(expDate + 'T21:00:00Z').getTime()
+      : stockEpochs[nPts - 1] + 14 * 86400000;
 
     let atmStrike = null;
     let bestDist = Infinity;
@@ -369,7 +516,13 @@
           const oo = Number(ob.o != null ? ob.o : oc);
           const oh = Math.max(oo, oc, Number(ob.h != null ? ob.h : oc));
           const ol = Math.min(oo, oc, Number(ob.l != null ? ob.l : oc));
-          realMap.set(new Date(ob.t).getTime(), { o: oo, h: oh, l: ol, c: oc, v: Number(ob.v || 0) });
+          realMap.set(new Date(ob.t).getTime(), {
+            o: oo,
+            h: oh,
+            l: ol,
+            c: oc,
+            v: Number(ob.v || 0),
+          });
         });
 
         const ivPct = cObj.iv && cObj.iv > 1 ? cObj.iv : Math.max(15, appState.iv || 32);
@@ -378,53 +531,97 @@
         const bsAt = (S, barDte) =>
           Math.max(
             0.01,
-            Number(
-              M.priceLeg({ type: right, S, K: row.strike, T: barDte / 365, sigma, r, q }).price.toFixed(2)
-            )
+            M.priceLeg({ type: right, S, K: row.strike, T: barDte / 365, sigma, r, q }).price
           );
 
-        const candles = new Array(nPts);
-        const pctCandles = new Array(nPts);
-        let realCount = 0;
+        // Pass 1: Compute baseline BS OHLC for every minute + locate real OPRA anchors
+        const bsArr = new Array(nPts);
+        const realIndices = [];
+        const realAnchors = new Map();
 
         for (let i = 0; i < nPts; i++) {
           const ep = stockEpochs[i];
           const sc = stockCandles[i];
           const barDte = Math.max(0.02, (expEpoch - ep) / (1000 * 60 * 60 * 24));
+          const po = bsAt(sc.o, barDte);
+          const pc = bsAt(sc.c, barDte);
+          const pH = bsAt(sc.h, barDte);
+          const pL = bsAt(sc.l, barDte);
+          bsArr[i] = {
+            o: po,
+            h: Math.max(po, pc, pH, pL),
+            l: Math.min(po, pc, pH, pL),
+            c: pc,
+          };
 
           if (gridState.optPricingMode === 'hybrid' && realMap.has(ep)) {
             const rb = realMap.get(ep);
+            const ratio = clamp(rb.c / Math.max(0.01, pc), 0.04, 12.0);
+            realIndices.push(i);
+            realAnchors.set(i, { bar: rb, ratio });
+          }
+        }
+
+        // Anchor latest bar on Today to live OPRA mid
+        if (!isHistDay && gridState.optPricingMode === 'hybrid' && cObj.mid > 0 && !realAnchors.has(nPts - 1)) {
+          const midPx = Number(cObj.mid.toFixed(2));
+          const prevC = nPts > 1 && realAnchors.has(nPts - 2) ? realAnchors.get(nPts - 2).bar.c : midPx;
+          const ratio = clamp(midPx / Math.max(0.01, bsArr[nPts - 1].c), 0.04, 12.0);
+          realIndices.push(nPts - 1);
+          realAnchors.set(nPts - 1, {
+            bar: { o: prevC, h: Math.max(prevC, midPx), l: Math.min(prevC, midPx), c: midPx, v: 0 },
+            ratio,
+          });
+        }
+
+        // Pass 2: Build smooth calibrated series (ZERO double-track jumps between real prints!)
+        const candles = new Array(nPts);
+        const pctCandles = new Array(nPts);
+        let anchorPtr = 0;
+
+        for (let i = 0; i < nPts; i++) {
+          if (realAnchors.has(i)) {
+            const rb = realAnchors.get(i).bar;
             candles[i] = { ...rb, isReal: true };
-            realCount++;
-          } else {
-            const po = bsAt(sc.o, barDte);
-            const pc = bsAt(sc.c, barDte);
-            const pH = bsAt(sc.h, barDte);
-            const pL = bsAt(sc.l, barDte);
+          } else if (realIndices.length > 0 && gridState.optPricingMode === 'hybrid') {
+            while (anchorPtr < realIndices.length && realIndices[anchorPtr] < i) {
+              anchorPtr++;
+            }
+            let ratio;
+            if (anchorPtr === 0) {
+              ratio = realAnchors.get(realIndices[0]).ratio;
+            } else if (anchorPtr >= realIndices.length) {
+              ratio = realAnchors.get(realIndices[realIndices.length - 1]).ratio;
+            } else {
+              const i0 = realIndices[anchorPtr - 1];
+              const i1 = realIndices[anchorPtr];
+              const r0 = realAnchors.get(i0).ratio;
+              const r1 = realAnchors.get(i1).ratio;
+              const t = (i - i0) / Math.max(1, i1 - i0);
+              ratio = r0 + (r1 - r0) * t;
+            }
+            const b = bsArr[i];
+            const po = Math.max(0.01, Number((b.o * ratio).toFixed(2)));
+            const ph = Math.max(0.01, Number((b.h * ratio).toFixed(2)));
+            const pl = Math.max(0.01, Number((b.l * ratio).toFixed(2)));
+            const pc = Math.max(0.01, Number((b.c * ratio).toFixed(2)));
             candles[i] = {
               o: po,
-              h: Math.max(po, pc, pH, pL),
-              l: Math.min(po, pc, pH, pL),
+              h: Math.max(po, pc, ph),
+              l: Math.min(po, pc, pl),
               c: pc,
               v: 0,
               isReal: false,
             };
-          }
-        }
-
-        // Anchor latest tick to live OPRA mid when available
-        if (gridState.optPricingMode === 'hybrid' && cObj.mid > 0) {
-          const last = candles[nPts - 1];
-          const prevC = nPts > 1 ? candles[nPts - 2].c : cObj.mid;
-          const midPx = Number(cObj.mid.toFixed(2));
-          if (!last.isReal) {
-            candles[nPts - 1] = {
-              o: prevC,
-              h: Math.max(prevC, midPx),
-              l: Math.min(prevC, midPx),
-              c: midPx,
-              v: last.v,
-              isReal: true,
+          } else {
+            const b = bsArr[i];
+            candles[i] = {
+              o: Number(b.o.toFixed(2)),
+              h: Number(b.h.toFixed(2)),
+              l: Number(b.l.toFixed(2)),
+              c: Number(b.c.toFixed(2)),
+              v: 0,
+              isReal: false,
             };
           }
         }
@@ -463,10 +660,9 @@
           expiration: cObj.expiration,
           candles,
           pctCandles,
-          realCount,
+          realCount: realMap.size,
           open: candles[0].o,
           close: candles[nPts - 1].c,
-          changePct: pctCandles[nPts - 1].c,
           delta: liveDelta,
           iv: ivPct,
           mid: cObj.mid,
@@ -483,10 +679,13 @@
 
     strikes.sort((a, b) => b.strike - a.strike);
 
+    const dayLabel = isHistDay && payload.sessionDate ? ` · ${formatShortDate(payload.sessionDate)}` : '';
     return {
       symbol: payload.symbol,
       isLive: true,
-      feedLabel: `Alpaca ${(payload.feed || 'sip').toUpperCase()} · ${(payload.optionsFeed || 'opra').toUpperCase()} (${payload.barTimeframe})`,
+      isHistoricalDay: isHistDay,
+      sessionDate: payload.sessionDate || gridState.sessionDate,
+      feedLabel: `Alpaca ${(payload.feed || 'sip').toUpperCase()} · ${(payload.optionsFeed || 'opra').toUpperCase()} (${payload.barTimeframe}${dayLabel})`,
       expiration: payload.selectedExpiration,
       expirations: payload.expirations || [],
       dteEnd: strikes[0]?.call?.dte ?? strikes[0]?.put?.dte ?? 0.25,
@@ -498,7 +697,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // SHARED CANDLESTICK & LINE DRAWING PRIMITIVES
+  // SHARED CANDLE & LINE DRAWING PRIMITIVES
   // -------------------------------------------------------------------------
 
   function setupCanvas(canvas) {
@@ -518,7 +717,7 @@
   function drawCandles(ctx, candles, xToPx, yToPx, plotW, isDark, distinguishReal) {
     const n = candles.length;
     const stepPx = plotW / Math.max(1, n);
-    const bodyW = Math.max(2, Math.min(11, stepPx * 0.68));
+    const bodyW = Math.max(2, Math.min(13, stepPx * 0.7));
 
     for (let i = 0; i < n; i++) {
       const c = candles[i];
@@ -531,12 +730,9 @@
       const isEstimated = distinguishReal && c.isReal === false;
 
       const col = bull ? '#10b981' : '#f43f5e';
-      const estAlpha = isDark ? 0.36 : 0.42;
-
       ctx.save();
-      if (isEstimated) ctx.globalAlpha = estAlpha;
+      if (isEstimated) ctx.globalAlpha = isDark ? 0.48 : 0.52;
 
-      // Wick
       ctx.beginPath();
       ctx.moveTo(cx, yH);
       ctx.lineTo(cx, yL);
@@ -544,9 +740,8 @@
       ctx.lineWidth = Math.max(1, Math.min(1.6, bodyW * 0.22));
       ctx.stroke();
 
-      // Body
       const top = Math.min(yO, yC);
-      const bh = Math.max(1.4, Math.abs(yC - yO));
+      const bh = Math.max(1.5, Math.abs(yC - yO));
       if (isEstimated) {
         ctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.85)';
         ctx.fillRect(cx - bodyW / 2, top, bodyW, bh);
@@ -592,8 +787,8 @@
     ctx.save();
     ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
     const tw = ctx.measureText(text).width;
-    const bw = Math.max(44, tw + 8);
-    const bh = 15;
+    const bw = Math.max(46, tw + 8);
+    const bh = 16;
     ctx.beginPath();
     ctx.roundRect(xRight + 2, py - bh / 2, bw, bh, 3);
     ctx.fillStyle = bgColor;
@@ -606,7 +801,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // CENTER UNDERLYING STOCK CHART
+  // CENTER STOCK CHART + TIME RANGE SCRUBBER BAR
   // -------------------------------------------------------------------------
 
   function renderCenterStockChart() {
@@ -617,37 +812,32 @@
     const { ctx, w, h } = setupCanvas(canvas);
     const isDark = global.OptViz.App.getState().theme === 'dark';
 
-    const candles = ds.stockCandles;
-    const n = candles.length;
+    const { start, end, count: n } = getVisibleSliceBounds();
+    const candles = ds.stockCandles.slice(start, end);
+    const labels = ds.labels.slice(start, end);
+    if (!n) return;
+
     const pOpen = candles[0].o;
     const pLast = candles[n - 1].c;
     const isUp = pLast >= pOpen;
 
-    const pad = { top: 20, right: 62, bottom: 26, left: 10 };
+    const pad = { top: 18, right: 62, bottom: 26, left: 10 };
     const plotW = Math.max(10, w - pad.left - pad.right);
     const plotH = Math.max(10, h - pad.top - pad.bottom);
 
     ctx.clearRect(0, 0, w, h);
 
-    // Compute clean Y bounds from stock highs/lows (include nearby ATM strikes softly without squashing 1m candles!)
     let minP = Infinity;
     let maxP = -Infinity;
     for (let i = 0; i < n; i++) {
       if (candles[i].l < minP) minP = candles[i].l;
       if (candles[i].h > maxP) maxP = candles[i].h;
     }
-    const priceSpan = Math.max(0.25, maxP - minP);
-    // On 5D/1M zoom out slightly to show strike lines; on 1m zoomed view keep candles tall & clear!
-    if (gridState.timeframe === '5D' || gridState.timeframe === '1M') {
-      const sVals = ds.strikes.map((s) => s.strike);
-      minP = Math.min(minP, Math.min(...sVals));
-      maxP = Math.max(maxP, Math.max(...sVals));
-    }
-    const span = Math.max(priceSpan, maxP - minP, 0.25);
+    const span = Math.max(0.15, maxP - minP);
     minP -= span * 0.1;
     maxP += span * 0.1;
 
-    const xToPx = (idx) => pad.left + ((idx + 0.5) / Math.max(1, n)) * plotW;
+    const xToPx = (i) => pad.left + ((i + 0.5) / Math.max(1, n)) * plotW;
     const yToPx = (val) => pad.top + (1 - (val - minP) / (maxP - minP)) * plotH;
 
     // Horizontal Y grid & price ticks
@@ -662,13 +852,13 @@
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      ctx.fillStyle = isDark ? '#64748b' : '#64748b';
+      ctx.fillStyle = '#64748b';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText('$' + val.toFixed(2), pad.left + plotW + 6, py);
     }
 
-    // Strike reference lines that fall within the visible price range
+    // Strike reference lines inside visible range
     ds.strikes.forEach((row) => {
       if (row.strike < minP || row.strike > maxP) return;
       const py = yToPx(row.strike);
@@ -677,7 +867,7 @@
       ctx.beginPath();
       ctx.moveTo(pad.left, py);
       ctx.lineTo(pad.left + plotW, py);
-      ctx.strokeStyle = row.isAtm ? 'rgba(56, 189, 248, 0.65)' : 'rgba(245, 158, 11, 0.32)';
+      ctx.strokeStyle = row.isAtm ? 'rgba(56, 189, 248, 0.65)' : 'rgba(245, 158, 11, 0.30)';
       ctx.lineWidth = row.isAtm ? 1.25 : 1;
       ctx.stroke();
       ctx.restore();
@@ -688,40 +878,42 @@
       ctx.fillText('K$' + row.strike, pad.left + 4, py - 7);
     });
 
-    // Subtle volume histogram along bottom 16%
+    // Volume histogram along bottom 16%
     let maxV = 1;
     for (let i = 0; i < n; i++) if (candles[i].v > maxV) maxV = candles[i].v;
-    const barW = Math.max(1.5, (plotW / Math.max(1, n)) * 0.62);
+    const barW = Math.max(1.5, (plotW / Math.max(1, n)) * 0.64);
     for (let i = 0; i < n; i++) {
       const bh = (candles[i].v / maxV) * (plotH * 0.16);
-      const bull = candles[i].c >= candles[i].o;
-      ctx.fillStyle = bull ? 'rgba(16, 185, 129, 0.18)' : 'rgba(244, 63, 94, 0.18)';
+      ctx.fillStyle = candles[i].c >= candles[i].o ? 'rgba(16, 185, 129, 0.18)' : 'rgba(244, 63, 94, 0.18)';
       ctx.fillRect(xToPx(i) - barW / 2, pad.top + plotH - bh, barW, bh);
     }
 
-    // Draw Candlesticks OR Line
     if (gridState.chartStyle === 'candles') {
       drawCandles(ctx, candles, xToPx, yToPx, plotW, isDark, false);
     } else {
       drawLineSeries(ctx, candles, xToPx, yToPx, pad.top, plotH, isUp);
     }
 
-    // X-axis timestamp ticks (start, mid, end)
+    // X-axis timestamp ticks (start, mid, end of visible window)
     ctx.fillStyle = isDark ? '#94a3b8' : '#64748b';
     ctx.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
     ctx.textBaseline = 'top';
     [0, Math.floor((n - 1) * 0.5), n - 1].forEach((idx, k) => {
       ctx.textAlign = k === 0 ? 'left' : k === 2 ? 'right' : 'center';
-      ctx.fillText(ds.labels[idx] || '', xToPx(idx), pad.top + plotH + 7);
+      ctx.fillText(labels[idx] || '', xToPx(idx), pad.top + plotH + 7);
     });
 
     // Synchronized Hover Crosshair & Right-Axis Live Price Pill
-    const activeIdx = gridState.hoverIdx != null ? Math.min(n - 1, gridState.hoverIdx) : n - 1;
-    const ac = candles[activeIdx];
-    const hx = xToPx(activeIdx);
+    const localHover =
+      gridState.hoverIdx != null && gridState.hoverIdx >= start && gridState.hoverIdx < end
+        ? gridState.hoverIdx - start
+        : null;
+    const activeLocal = localHover != null ? localHover : n - 1;
+    const ac = candles[activeLocal];
+    const hx = xToPx(activeLocal);
     const hy = yToPx(ac.c);
 
-    if (gridState.hoverIdx != null) {
+    if (localHover != null) {
       ctx.save();
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
@@ -729,7 +921,7 @@
       ctx.lineTo(hx, pad.top + plotH);
       ctx.moveTo(pad.left, hy);
       ctx.lineTo(pad.left + plotW, hy);
-      ctx.strokeStyle = isDark ? 'rgba(226, 232, 240, 0.42)' : 'rgba(15, 23, 42, 0.32)';
+      ctx.strokeStyle = isDark ? 'rgba(226, 232, 240, 0.45)' : 'rgba(15, 23, 42, 0.35)';
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.restore();
@@ -737,7 +929,6 @@
 
     drawRightPriceTag(ctx, pad.left + plotW, hy, '$' + ac.c.toFixed(2), ac.c >= ac.o ? '#059669' : '#e11d48');
 
-    // Update Center Stock Header & OHLC Strip
     const chg = ac.c - pOpen;
     const chgPct = pOpen > 0 ? (chg / pOpen) * 100 : 0;
     const dollarSign = chg >= 0 ? '+$' : '-$';
@@ -751,27 +942,107 @@
 
     const ohlcStr = `O $${ac.o.toFixed(2)}  H $${ac.h.toFixed(2)}  L $${ac.l.toFixed(2)}  C $${ac.c.toFixed(2)}`;
     $('gridTimeLabel').textContent =
-      gridState.hoverIdx != null
-        ? `${ds.labels[activeIdx]} · ${ohlcStr}`
+      localHover != null
+        ? `${labels[activeLocal]} · ${ohlcStr}`
         : `${tfLabelHuman(gridState.timeframe)} · ${ohlcStr}`;
   }
 
+  function renderTimeScrubber() {
+    const canvas = $('gridScrubberCanvas');
+    const ds = gridState.dataset;
+    if (!canvas || !ds || !ds.stockCandles.length) return;
+
+    const { ctx, w, h } = setupCanvas(canvas);
+    const isDark = global.OptViz.App.getState().theme === 'dark';
+    const all = ds.stockCandles;
+    const total = all.length;
+
+    ctx.clearRect(0, 0, w, h);
+
+    let minP = Infinity;
+    let maxP = -Infinity;
+    for (let i = 0; i < total; i++) {
+      if (all[i].c < minP) minP = all[i].c;
+      if (all[i].c > maxP) maxP = all[i].c;
+    }
+    const span = Math.max(0.05, maxP - minP);
+    const padX = 6;
+    const padY = 5;
+    const pw = Math.max(10, w - padX * 2);
+    const ph = Math.max(6, h - padY * 2);
+
+    // Mini full-session silhouette line
+    ctx.beginPath();
+    for (let i = 0; i < total; i++) {
+      const px = padX + (i / Math.max(1, total - 1)) * pw;
+      const py = padY + (1 - (all[i].c - minP) / span) * ph;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.45)' : 'rgba(15, 23, 42, 0.35)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Highlighted draggable viewport window
+    const { start, end } = getVisibleSliceBounds();
+    const x0 = padX + (start / Math.max(1, total)) * pw;
+    const x1 = padX + (end / Math.max(1, total)) * pw;
+    const vw = Math.max(14, x1 - x0);
+
+    // Dim outside regions
+    ctx.fillStyle = isDark ? 'rgba(2, 6, 23, 0.55)' : 'rgba(15, 23, 42, 0.12)';
+    ctx.fillRect(0, 0, x0, h);
+    ctx.fillRect(x0 + vw, 0, w - (x0 + vw), h);
+
+    // Active window tint & edge handles
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+    ctx.fillRect(x0, 1, vw, h - 2);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x0, 1, vw, h - 2);
+
+    // Left & right resize grips
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(x0 - 2, h * 0.25, 4, h * 0.5);
+    ctx.fillRect(x0 + vw - 2, h * 0.25, 4, h * 0.5);
+  }
+
   // -------------------------------------------------------------------------
-  // MINI CALL / PUT CANDLESTICK CHARTS (with right-side Y-axis price scale!)
+  // MINI CALL / PUT CANDLESTICK CHARTS (148px tall, zoomed to active viewport!)
   // -------------------------------------------------------------------------
 
   function renderMiniChart(entry) {
     const { canvas, series, headerPriceEl, headerPctEl, footerEl } = entry;
     if (!canvas || !series) return;
+
     const { ctx, w, h } = setupCanvas(canvas);
     const isDark = global.OptViz.App.getState().theme === 'dark';
     const usePct = gridState.scaleMode === 'pct';
 
-    const candles = usePct ? series.pctCandles : series.candles;
-    const n = candles.length;
-    const activeIdx = gridState.hoverIdx != null ? Math.min(n - 1, gridState.hoverIdx) : n - 1;
-    const activeRaw = series.candles[activeIdx];
-    const activePct = series.pctCandles[activeIdx].c;
+    const { start, end, count: n } = getVisibleSliceBounds();
+    const rawSlice = series.candles.slice(start, end);
+    if (!n) return;
+
+    // Rebase % Return to the start of the visible window so panning/zooming shows move inside the window!
+    const winOpen = Math.max(0.01, rawSlice[0].o);
+    const candles = usePct
+      ? rawSlice.map((c) => ({
+          o: ((c.o - winOpen) / winOpen) * 100,
+          h: ((c.h - winOpen) / winOpen) * 100,
+          l: ((c.l - winOpen) / winOpen) * 100,
+          c: ((c.c - winOpen) / winOpen) * 100,
+          v: c.v,
+          isReal: c.isReal,
+        }))
+      : rawSlice;
+
+    const localHover =
+      gridState.hoverIdx != null && gridState.hoverIdx >= start && gridState.hoverIdx < end
+        ? gridState.hoverIdx - start
+        : null;
+    const activeLocal = localHover != null ? localHover : n - 1;
+    const activeRaw = rawSlice[activeLocal];
+    const activePct = ((activeRaw.c - winOpen) / winOpen) * 100;
     const isUp = activePct >= 0;
 
     headerPriceEl.textContent = '$' + activeRaw.c.toFixed(2);
@@ -779,17 +1050,21 @@
     headerPctEl.className = 'mini-pct mono ' + (isUp ? 'pos' : 'neg');
 
     if (footerEl) {
-      if (gridState.hoverIdx != null) {
+      if (localHover != null) {
         footerEl.textContent = `O $${activeRaw.o.toFixed(2)} · H $${activeRaw.h.toFixed(2)} · L $${activeRaw.l.toFixed(2)} · C $${activeRaw.c.toFixed(2)}`;
       } else {
-        const hiAll = Math.max(...series.candles.map((x) => x.h));
-        const loAll = Math.min(...series.candles.map((x) => x.l));
+        let hiAll = -Infinity;
+        let loAll = Infinity;
+        for (let i = 0; i < n; i++) {
+          if (rawSlice[i].h > hiAll) hiAll = rawSlice[i].h;
+          if (rawSlice[i].l < loAll) loAll = rawSlice[i].l;
+        }
         const printStr = gridState.dataset.isLive && series.realCount > 0 ? ` · ${series.realCount}p` : '';
         footerEl.textContent = `Δ ${(series.delta >= 0 ? '+' : '') + series.delta.toFixed(2)} · IV ${series.iv.toFixed(0)}% · Rng $${loAll.toFixed(2)}–$${hiAll.toFixed(2)}${printStr}`;
       }
     }
 
-    const pad = { top: 8, right: 50, bottom: 8, left: 6 };
+    const pad = { top: 9, right: 52, bottom: 9, left: 6 };
     const plotW = Math.max(10, w - pad.left - pad.right);
     const plotH = Math.max(10, h - pad.top - pad.bottom);
 
@@ -812,7 +1087,10 @@
     const xToPx = (i) => pad.left + ((i + 0.5) / Math.max(1, n)) * plotW;
     const yToPx = (v) => pad.top + (1 - (v - minV) / (maxV - minV)) * plotH;
 
-    // 3 horizontal price guide lines + right-axis price ticks (High / Mid / Low)
+    // 3 horizontal price guide lines + right-axis price ticks (skip tick if colliding with live tag!)
+    const ac = candles[activeLocal];
+    const hy = yToPx(ac.c);
+
     ctx.font = '500 9.5px "JetBrains Mono", ui-monospace, monospace';
     [maxV - span * 0.08, 0.5 * (minV + maxV), minV + span * 0.08].forEach((val) => {
       const py = yToPx(val);
@@ -823,15 +1101,17 @@
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      ctx.fillStyle = isDark ? '#64748b' : '#64748b';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      const lbl = usePct ? `${val >= 0 ? '+' : ''}${val.toFixed(0)}%` : fmtAxisPrice(val);
-      ctx.fillText(lbl, pad.left + plotW + 5, py);
+      if (Math.abs(py - hy) > 13) {
+        ctx.fillStyle = '#64748b';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        const lbl = usePct ? `${val >= 0 ? '+' : ''}${val.toFixed(0)}%` : fmtAxisPrice(val);
+        ctx.fillText(lbl, pad.left + plotW + 5, py);
+      }
     });
 
-    // Opening baseline
-    const baseVal = usePct ? 0 : series.candles[0].o;
+    // Opening baseline for visible window
+    const baseVal = usePct ? 0 : winOpen;
     const basePy = yToPx(baseVal);
     ctx.save();
     ctx.setLineDash([2, 3]);
@@ -843,32 +1123,28 @@
     ctx.stroke();
     ctx.restore();
 
-    // Subtle option volume ticks along bottom 16%
+    // Subtle volume ticks along bottom 15%
     let maxVVol = 0;
     for (let i = 0; i < n; i++) if (candles[i].v > maxVVol) maxVVol = candles[i].v;
     if (maxVVol > 0) {
       const vw = Math.max(1.5, (plotW / Math.max(1, n)) * 0.55);
       for (let i = 0; i < n; i++) {
         if (!candles[i].v) continue;
-        const bh = (candles[i].v / maxVVol) * (plotH * 0.16);
+        const bh = (candles[i].v / maxVVol) * (plotH * 0.15);
         ctx.fillStyle = candles[i].c >= candles[i].o ? 'rgba(16, 185, 129, 0.22)' : 'rgba(244, 63, 94, 0.22)';
         ctx.fillRect(xToPx(i) - vw / 2, pad.top + plotH - bh, vw, bh);
       }
     }
 
-    // Draw Candlesticks OR Line
     if (gridState.chartStyle === 'candles') {
       drawCandles(ctx, candles, xToPx, yToPx, plotW, isDark, gridState.dataset.isLive);
     } else {
       drawLineSeries(ctx, candles, xToPx, yToPx, pad.top, plotH, isUp);
     }
 
-    // Synchronized Hover Crosshair & Right-Axis Live Price Tag
-    const ac = candles[activeIdx];
-    const hx = xToPx(activeIdx);
-    const hy = yToPx(ac.c);
-
-    if (gridState.hoverIdx != null) {
+    // Synchronized Hover Crosshair & Right-Axis Live Price Pill
+    const hx = xToPx(activeLocal);
+    if (localHover != null) {
       ctx.save();
       ctx.setLineDash([2, 2]);
       ctx.beginPath();
@@ -876,7 +1152,7 @@
       ctx.lineTo(hx, pad.top + plotH);
       ctx.moveTo(pad.left, hy);
       ctx.lineTo(pad.left + plotW, hy);
-      ctx.strokeStyle = isDark ? 'rgba(226, 232, 240, 0.42)' : 'rgba(15, 23, 42, 0.35)';
+      ctx.strokeStyle = isDark ? 'rgba(226, 232, 240, 0.45)' : 'rgba(15, 23, 42, 0.35)';
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.restore();
@@ -891,24 +1167,38 @@
     const ds = gridState.dataset;
     if (!wrap || !ds) return;
 
-    const idx = gridState.hoverIdx != null ? gridState.hoverIdx : ds.stockCandles.length - 1;
+    const { start, end } = getVisibleSliceBounds();
+    const idx =
+      gridState.hoverIdx != null && gridState.hoverIdx >= start && gridState.hoverIdx < end
+        ? gridState.hoverIdx
+        : Math.max(0, end - 1);
+
+    // Show the 9 strikes centered around ATM in the compact leverage widget (clicking any scrolls the full ladder to it!)
+    const atmIdx = Math.max(0, ds.strikes.findIndex((s) => s.isAtm));
+    const sStart = Math.max(0, atmIdx - 4);
+    const sEnd = Math.min(ds.strikes.length, sStart + 9);
+    const visibleRows = ds.strikes.slice(sStart, sEnd);
+
     let maxMag = 10;
-    ds.strikes.forEach((row) => {
-      if (row.call) maxMag = Math.max(maxMag, Math.abs(row.call.pctCandles[idx]?.c || 0));
-      if (row.put) maxMag = Math.max(maxMag, Math.abs(row.put.pctCandles[idx]?.c || 0));
+    const computed = visibleRows.map((row) => {
+      const cOpen = row.call ? Math.max(0.01, row.call.candles[start]?.o || 0.01) : 1;
+      const pOpen = row.put ? Math.max(0.01, row.put.candles[start]?.o || 0.01) : 1;
+      const cPct = row.call ? (((row.call.candles[idx]?.c || cOpen) - cOpen) / cOpen) * 100 : null;
+      const pPct = row.put ? (((row.put.candles[idx]?.c || pOpen) - pOpen) / pOpen) * 100 : null;
+      if (cPct != null) maxMag = Math.max(maxMag, Math.abs(cPct));
+      if (pPct != null) maxMag = Math.max(maxMag, Math.abs(pPct));
+      return { row, cPct, pPct };
     });
 
     let html = '';
-    ds.strikes.forEach((row) => {
-      const cPct = row.call ? row.call.pctCandles[idx]?.c : null;
-      const pPct = row.put ? row.put.pctCandles[idx]?.c : null;
+    computed.forEach(({ row, cPct, pPct }) => {
       const cW = cPct != null ? Math.min(100, (Math.abs(cPct) / maxMag) * 100) : 0;
       const pW = pPct != null ? Math.min(100, (Math.abs(pPct) / maxMag) * 100) : 0;
       const cCls = cPct != null && cPct >= 0 ? 'pos-bar' : 'neg-bar';
       const pCls = pPct != null && pPct >= 0 ? 'pos-bar' : 'neg-bar';
 
       html += `
-        <div class="lev-row${row.isAtm ? ' atm' : ''}">
+        <div class="lev-row clickable${row.isAtm ? ' atm' : ''}" data-jump-strike="${row.strike}" title="Click to scroll strike ladder to $${row.strike}">
           <div class="lev-side left">
             <span class="lev-num mono ${cPct != null && cPct >= 0 ? 'pos' : 'neg'}">${cPct != null ? (cPct >= 0 ? '+' : '') + cPct.toFixed(0) + '%' : '—'}</span>
             <div class="lev-track left"><div class="lev-fill ${cCls}" style="width:${cW.toFixed(1)}%"></div></div>
@@ -929,34 +1219,181 @@
     renderRaf = requestAnimationFrame(() => {
       renderRaf = null;
       renderCenterStockChart();
+      renderTimeScrubber();
       miniCanvasRegistry.forEach(renderMiniChart);
       renderLeverageComparison();
     });
   }
 
-  function attachSyncHover(canvas, padLeft, padRight) {
+  // -------------------------------------------------------------------------
+  // INTERACTIVE DRAG-TO-PAN, WHEEL-TO-ZOOM & SYNCED HOVER ON EVERY CHART
+  // -------------------------------------------------------------------------
+
+  function attachChartInteractions(canvas, padLeft, padRight, allowPlainWheelZoom) {
+    let dragging = false;
+    let dragStartX = 0;
+    let dragStartView = 0;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      dragging = true;
+      dragStartX = e.clientX;
+      dragStartView = getVisibleSliceBounds().start;
+      canvas.setPointerCapture(e.pointerId);
+      canvas.style.cursor = 'grabbing';
+    });
+
     canvas.addEventListener('pointermove', (e) => {
       const ds = gridState.dataset;
       if (!ds || !ds.stockCandles.length) return;
       const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
       const pw = Math.max(10, rect.width - padLeft - padRight);
-      const frac = Math.min(1, Math.max(0, (x - padLeft) / pw));
-      const idx = Math.min(
-        ds.stockCandles.length - 1,
-        Math.max(0, Math.floor(frac * ds.stockCandles.length))
-      );
-      if (idx !== gridState.hoverIdx) {
-        gridState.hoverIdx = idx;
+      const { start, count, total } = getVisibleSliceBounds();
+
+      if (dragging) {
+        const dx = e.clientX - dragStartX;
+        const barsDelta = Math.round((-dx / pw) * count);
+        const nextStart = clamp(dragStartView + barsDelta, 0, Math.max(0, total - count));
+        if (nextStart !== gridState.viewStart) {
+          gridState.viewStart = nextStart;
+          updateZoomReadout();
+          scheduleRedrawAll();
+        }
+        return;
+      }
+
+      const x = e.clientX - rect.left;
+      const frac = clamp((x - padLeft) / pw, 0, 0.9999);
+      const globalIdx = clamp(start + Math.floor(frac * count), 0, total - 1);
+      if (globalIdx !== gridState.hoverIdx) {
+        gridState.hoverIdx = globalIdx;
         scheduleRedrawAll();
       }
     });
+
+    canvas.addEventListener('pointerup', () => {
+      dragging = false;
+      canvas.style.cursor = 'grab';
+    });
+
     canvas.addEventListener('pointerleave', () => {
+      dragging = false;
+      canvas.style.cursor = 'grab';
       if (gridState.hoverIdx != null) {
         gridState.hoverIdx = null;
         scheduleRedrawAll();
       }
     });
+
+    canvas.addEventListener('dblclick', () => {
+      resetDefaultViewport('full');
+    });
+
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        // Center Stock Chart zooms on plain wheel; mini-charts let plain wheel scroll the strike ladder smoothly (zoom with Shift/Ctrl+wheel!)
+        if (!allowPlainWheelZoom && !e.ctrlKey && !e.shiftKey) return;
+        e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const pw = Math.max(10, rect.width - padLeft - padRight);
+        const anchorFrac = clamp((e.clientX - rect.left - padLeft) / pw, 0.05, 0.95);
+        zoomViewportAround(e.deltaY > 0 ? 1.22 : 0.82, anchorFrac);
+      },
+      { passive: false }
+    );
+  }
+
+  function bindScrubberInteraction() {
+    const canvas = $('gridScrubberCanvas');
+    if (!canvas) return;
+    let mode = null; // 'move' | 'left' | 'right'
+    let downX = 0;
+    let initStart = 0;
+    let initEnd = 0;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      const ds = gridState.dataset;
+      if (!ds || !ds.stockCandles.length) return;
+      const rect = canvas.getBoundingClientRect();
+      const padX = 6;
+      const pw = Math.max(10, rect.width - padX * 2);
+      const x = e.clientX - rect.left;
+      const { start, end, total } = getVisibleSliceBounds();
+      const x0 = padX + (start / total) * pw;
+      const x1 = padX + (end / total) * pw;
+
+      downX = x;
+      initStart = start;
+      initEnd = end;
+
+      if (Math.abs(x - x0) <= 10) mode = 'left';
+      else if (Math.abs(x - x1) <= 10) mode = 'right';
+      else if (x >= x0 && x <= x1) mode = 'move';
+      else {
+        // Click outside window -> jump window center there
+        const clickIdx = Math.round(((x - padX) / pw) * total);
+        const count = end - start;
+        setViewport(clickIdx - Math.floor(count / 2), count);
+        mode = 'move';
+        initStart = getVisibleSliceBounds().start;
+        initEnd = getVisibleSliceBounds().end;
+      }
+      canvas.setPointerCapture(e.pointerId);
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!mode || !gridState.dataset) return;
+      const rect = canvas.getBoundingClientRect();
+      const padX = 6;
+      const pw = Math.max(10, rect.width - padX * 2);
+      const total = gridState.dataset.stockCandles.length;
+      const dxBars = Math.round(((e.clientX - rect.left - downX) / pw) * total);
+      const minC = Math.min(total, 18);
+
+      if (mode === 'move') {
+        const count = initEnd - initStart;
+        setViewport(initStart + dxBars, count);
+      } else if (mode === 'left') {
+        const nextStart = clamp(initStart + dxBars, 0, initEnd - minC);
+        setViewport(nextStart, initEnd - nextStart);
+      } else if (mode === 'right') {
+        const nextEnd = clamp(initEnd + dxBars, initStart + minC, total);
+        setViewport(initStart, nextEnd - initStart);
+      }
+    });
+
+    canvas.addEventListener('pointerup', () => {
+      mode = null;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // SYNCHRONIZED VERTICAL STRIKE LADDER SCROLLING
+  // -------------------------------------------------------------------------
+
+  function scrollStrikeLadderTo(strikeVal, smooth = true) {
+    const callsScroll = $('gridCallsScroll');
+    const putsScroll = $('gridPutsScroll');
+    if (!callsScroll || !putsScroll) return;
+
+    const targetCard = callsScroll.querySelector(`[data-strike-card="${strikeVal}"]`);
+    if (!targetCard) return;
+
+    const targetTop = Math.max(
+      0,
+      targetCard.offsetTop - callsScroll.clientHeight * 0.5 + targetCard.offsetHeight * 0.5
+    );
+    const opts = { top: targetTop, behavior: smooth ? 'smooth' : 'auto' };
+    callsScroll.scrollTo(opts);
+    putsScroll.scrollTo(opts);
+  }
+
+  function centerAtmStrike(smooth = true) {
+    const ds = gridState.dataset;
+    if (!ds) return;
+    const atmRow = ds.strikes.find((r) => r.isAtm);
+    if (atmRow) scrollStrikeLadderTo(atmRow.strike, smooth);
   }
 
   // -------------------------------------------------------------------------
@@ -982,7 +1419,7 @@
     global.OptViz.App.setMainView('analyzer');
   }
 
-  function buildGridDOM() {
+  function buildGridDOM(preserveViewport = false) {
     const ds = gridState.dataset;
     if (!ds) return;
 
@@ -994,6 +1431,9 @@
 
     $('gridSourceBadge').textContent = ds.feedLabel;
     $('gridSourceBadge').className = 'badge ' + (ds.isLive ? 'live' : 'accent');
+    if ($('gridStrikeCountTag')) {
+      $('gridStrikeCountTag').textContent = `${ds.strikes.length} strikes · scroll`;
+    }
 
     const expSel = $('gridExpSelect');
     if (ds.isLive && ds.expirations && ds.expirations.length > 0) {
@@ -1015,9 +1455,10 @@
 
     const lastSpot = ds.stockCandles[ds.stockCandles.length - 1].c;
 
-    const makeCard = (series, isAtm, side) => {
+    const makeCard = (series, isAtm, side, strikeNum) => {
       const card = document.createElement('div');
       card.className = 'mini-chart-card' + (isAtm ? ' atm-card' : '') + (side === 'call' ? ' side-call' : ' side-put');
+      card.dataset.strikeCard = String(strikeNum);
 
       if (!series) {
         card.innerHTML = `<div class="mini-empty">No ${side.toUpperCase()} contract</div>`;
@@ -1041,22 +1482,30 @@
       priceEl.className = 'mini-price mono';
       const pctEl = document.createElement('span');
       pctEl.className = 'mini-pct mono';
-      right.append(priceEl, pctEl);
 
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'mini-open-btn';
+      openBtn.textContent = '↗';
+      openBtn.title = `Open $${series.strike} ${side.toUpperCase()} in Payoff, Greeks & 3D Analyzer`;
+      openBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openStrikeInAnalyzer(series);
+      });
+
+      right.append(priceEl, pctEl, openBtn);
       hdr.append(left, right);
 
       const cWrap = document.createElement('div');
       cWrap.className = 'mini-canvas-wrap';
       const canvas = document.createElement('canvas');
       cWrap.appendChild(canvas);
-      attachSyncHover(canvas, 6, 50);
+      attachChartInteractions(canvas, 6, 52, false);
 
       const foot = document.createElement('div');
       foot.className = 'mini-foot mono';
 
       card.append(hdr, cWrap, foot);
-      card.title = `Click to open $${series.strike} ${side.toUpperCase()} in Payoff, Greeks & 3D Surface Analyzer`;
-      card.addEventListener('click', () => openStrikeInAnalyzer(series));
 
       miniCanvasRegistry.push({
         canvas,
@@ -1070,53 +1519,67 @@
     };
 
     ds.strikes.forEach((row) => {
-      callsCol.appendChild(makeCard(row.call, row.isAtm, 'call'));
-      putsCol.appendChild(makeCard(row.put, row.isAtm, 'put'));
+      callsCol.appendChild(makeCard(row.call, row.isAtm, 'call', row.strike));
+      putsCol.appendChild(makeCard(row.put, row.isAtm, 'put', row.strike));
     });
 
-    scheduleRedrawAll();
+    if (!preserveViewport) {
+      resetDefaultViewport('auto');
+      requestAnimationFrame(() => centerAtmStrike(false));
+    } else {
+      updateZoomReadout();
+      scheduleRedrawAll();
+    }
   }
 
   // -------------------------------------------------------------------------
   // PUBLIC LOADING & EVENTS
   // -------------------------------------------------------------------------
 
-  function refreshFromCurrentSource() {
+  function refreshFromCurrentSource(preserveViewport = false) {
     if (gridState.sourceMode === 'live' && gridState.livePayload) {
       gridState.dataset = buildLiveDataset(gridState.livePayload);
     } else {
       gridState.dataset = buildSimulatedDataset();
     }
-    buildGridDOM();
+    buildGridDOM(preserveViewport);
   }
 
-  async function loadLiveSymbol(symbol, expiration = null) {
+  async function loadLiveSymbol(symbol, expiration = null, quiet = false) {
     const sym = (symbol || '').trim().toUpperCase();
     if (!sym || gridState.loading) return;
 
     gridState.loading = true;
     const badge = $('gridSourceBadge');
-    if (badge) badge.textContent = `Loading ${sym} (${tfLabelHuman(gridState.timeframe)})...`;
+    if (badge && !quiet) badge.textContent = `Loading ${sym} (${tfLabelHuman(gridState.timeframe)})...`;
+
+    const isIntraday = gridState.timeframe === '1M_LIVE' || gridState.timeframe === '1D' || gridState.timeframe === '15M';
+    const reqDate = isIntraday ? gridState.sessionDate : null;
 
     try {
       const payload = await global.OptViz.Market.fetchHistory(
         sym,
         gridState.timeframe,
         expiration,
-        gridState.strikeCount
+        gridState.strikeCount,
+        reqDate
       );
       gridState.sourceMode = 'live';
       gridState.livePayload = payload;
       gridState.hoverIdx = null;
+      if (payload.sessionDate && isIntraday) {
+        gridState.sessionDate = payload.sessionDate;
+        syncDateControlsUI();
+      }
       gridState.dataset = buildLiveDataset(payload);
-      buildGridDOM();
+      buildGridDOM(quiet);
     } catch (err) {
       gridState.sourceMode = 'sim';
       gridState.dataset = buildSimulatedDataset();
-      buildGridDOM();
+      buildGridDOM(false);
       const statusEl = $('marketStatusMsg');
       if (statusEl) {
-        statusEl.textContent = `Strike Grid live fetch failed (${err.message}) — showing simulated candles`;
+        statusEl.textContent = `Strike Grid (${reqDate || gridState.timeframe}): ${err.message}`;
         statusEl.className = 'market-status-msg error';
       }
     } finally {
@@ -1125,12 +1588,53 @@
   }
 
   async function refreshLiveQuiet() {
+    if (gridState.sessionDate && gridState.sessionDate < todayIso()) return;
     const sym =
       (gridState.livePayload && gridState.livePayload.symbol) ||
       (global.OptViz.Market && global.OptViz.Market.getSymbol());
     if (!sym || gridState.loading) return;
     const exp = gridState.livePayload ? gridState.livePayload.selectedExpiration : null;
-    return loadLiveSymbol(sym, exp);
+    return loadLiveSymbol(sym, exp, true);
+  }
+
+  function syncDateControlsUI() {
+    const today = todayIso();
+    const isIntraday =
+      gridState.timeframe === '1M_LIVE' || gridState.timeframe === '1D' || gridState.timeframe === '15M';
+    const isToday = gridState.sessionDate >= today;
+
+    if ($('gridDateControls')) {
+      $('gridDateControls').classList.toggle('hidden', !isIntraday);
+    }
+    if ($('gridDateInput')) {
+      $('gridDateInput').max = today;
+      $('gridDateInput').value = gridState.sessionDate;
+    }
+    if ($('btnGridToday')) {
+      $('btnGridToday').classList.toggle('active', isToday);
+    }
+    if ($('btnGridNextDay')) {
+      $('btnGridNextDay').disabled = isToday;
+    }
+    if ($('gridWindowSelect')) {
+      $('gridWindowSelect').classList.toggle('hidden', gridState.timeframe !== '1M_LIVE');
+    }
+  }
+
+  function applySessionDateChange(newIso) {
+    const today = todayIso();
+    const clamped = !newIso || newIso > today ? today : newIso;
+    gridState.sessionDate = clamped;
+    syncDateControlsUI();
+
+    if (gridState.sourceMode === 'live' && gridState.livePayload) {
+      loadLiveSymbol(gridState.livePayload.symbol, gridState.livePayload.selectedExpiration);
+    } else if (global.OptViz.Market && global.OptViz.Market.getSymbol()) {
+      loadLiveSymbol(global.OptViz.Market.getSymbol());
+    } else {
+      gridState.seed = Math.abs(clamped.split('-').reduce((a, b) => a * 31 + parseInt(b, 10), 7));
+      refreshFromCurrentSource(false);
+    }
   }
 
   function onViewActivated() {
@@ -1139,7 +1643,7 @@
     if (marketSym && (!gridState.livePayload || gridState.livePayload.symbol !== marketSym)) {
       loadLiveSymbol(marketSym);
     } else if (!gridState.dataset) {
-      refreshFromCurrentSource();
+      refreshFromCurrentSource(false);
     } else {
       scheduleRedrawAll();
     }
@@ -1152,7 +1656,53 @@
   function bindGridEvents() {
     const stockCanvas = $('gridStockCanvas');
     if (stockCanvas) {
-      attachSyncHover(stockCanvas, 10, 62);
+      attachChartInteractions(stockCanvas, 10, 62, true);
+    }
+    bindScrubberInteraction();
+
+    // Synced vertical scrolling between Left Calls ladder & Right Puts ladder
+    const callsScroll = $('gridCallsScroll');
+    const putsScroll = $('gridPutsScroll');
+    if (callsScroll && putsScroll) {
+      callsScroll.addEventListener('scroll', () => {
+        if (syncingScroll) return;
+        syncingScroll = true;
+        putsScroll.scrollTop = callsScroll.scrollTop;
+        requestAnimationFrame(() => {
+          syncingScroll = false;
+        });
+      });
+      putsScroll.addEventListener('scroll', () => {
+        if (syncingScroll) return;
+        syncingScroll = true;
+        callsScroll.scrollTop = putsScroll.scrollTop;
+        requestAnimationFrame(() => {
+          syncingScroll = false;
+        });
+      });
+    }
+
+    // Clicking any strike row in Strike Leverage jumps both ladders straight to that strike!
+    if ($('gridLeverageBars')) {
+      $('gridLeverageBars').addEventListener('click', (e) => {
+        const row = e.target.closest('[data-jump-strike]');
+        if (row) scrollStrikeLadderTo(row.dataset.jumpStrike, true);
+      });
+    }
+
+    if ($('btnGridCenterAtm')) {
+      $('btnGridCenterAtm').addEventListener('click', () => centerAtmStrike(true));
+    }
+
+    // Zoom toolbar buttons
+    if ($('btnGridZoomIn')) {
+      $('btnGridZoomIn').addEventListener('click', () => zoomViewportAround(0.7, 0.5));
+    }
+    if ($('btnGridZoomOut')) {
+      $('btnGridZoomOut').addEventListener('click', () => zoomViewportAround(1.4, 0.5));
+    }
+    if ($('btnGridZoomFit')) {
+      $('btnGridZoomFit').addEventListener('click', () => resetDefaultViewport('full'));
     }
 
     document.querySelectorAll('[data-grid-tf]').forEach((btn) => {
@@ -1161,27 +1711,41 @@
         document.querySelectorAll('[data-grid-tf]').forEach((b) => {
           b.classList.toggle('active', b === btn);
         });
+        syncDateControlsUI();
         if (gridState.sourceMode === 'live' && gridState.livePayload) {
           loadLiveSymbol(gridState.livePayload.symbol, gridState.livePayload.selectedExpiration);
         } else {
-          refreshFromCurrentSource();
+          refreshFromCurrentSource(false);
         }
       });
     });
 
-    document.querySelectorAll('[data-grid-strikes]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        gridState.strikeCount = parseInt(btn.dataset.gridStrikes, 10) || 7;
-        document.querySelectorAll('[data-grid-strikes]').forEach((b) => {
-          b.classList.toggle('active', b === btn);
-        });
-        if (gridState.sourceMode === 'live' && gridState.livePayload) {
-          loadLiveSymbol(gridState.livePayload.symbol, gridState.livePayload.selectedExpiration);
-        } else {
-          refreshFromCurrentSource();
-        }
+    if ($('btnGridPrevDay')) {
+      $('btnGridPrevDay').addEventListener('click', () => {
+        applySessionDateChange(shiftTradingDay(gridState.sessionDate, -1));
       });
-    });
+    }
+    if ($('btnGridNextDay')) {
+      $('btnGridNextDay').addEventListener('click', () => {
+        applySessionDateChange(shiftTradingDay(gridState.sessionDate, 1));
+      });
+    }
+    if ($('btnGridToday')) {
+      $('btnGridToday').addEventListener('click', () => {
+        applySessionDateChange(todayIso());
+      });
+    }
+    if ($('gridDateInput')) {
+      $('gridDateInput').addEventListener('change', (e) => {
+        if (e.target.value) applySessionDateChange(e.target.value);
+      });
+    }
+    if ($('gridWindowSelect')) {
+      $('gridWindowSelect').addEventListener('change', (e) => {
+        resetDefaultViewport(e.target.value);
+      });
+    }
+    syncDateControlsUI();
 
     $('btnGridStyleCandles').addEventListener('click', () => {
       gridState.chartStyle = 'candles';
@@ -1213,13 +1777,13 @@
       gridState.optPricingMode = 'hybrid';
       $('btnGridOptHybrid').classList.add('active');
       $('btnGridOptBs').classList.remove('active');
-      refreshFromCurrentSource();
+      refreshFromCurrentSource(true);
     });
     $('btnGridOptBs').addEventListener('click', () => {
       gridState.optPricingMode = 'bs';
       $('btnGridOptBs').classList.add('active');
       $('btnGridOptHybrid').classList.remove('active');
-      refreshFromCurrentSource();
+      refreshFromCurrentSource(true);
     });
 
     $('gridExpSelect').addEventListener('change', (e) => {
@@ -1237,13 +1801,13 @@
         document.querySelectorAll('[data-sim-preset]').forEach((b) => {
           b.classList.toggle('active', b === btn);
         });
-        refreshFromCurrentSource();
+        refreshFromCurrentSource(false);
       });
     });
 
     $('btnGridUseSim').addEventListener('click', () => {
       gridState.sourceMode = 'sim';
-      refreshFromCurrentSource();
+      refreshFromCurrentSource(false);
     });
 
     window.addEventListener('resize', () => {
@@ -1265,7 +1829,7 @@
     loadLiveSymbol,
     refreshLiveQuiet,
     refresh: () => {
-      if (gridState.active) refreshFromCurrentSource();
+      if (gridState.active) refreshFromCurrentSource(true);
     },
     isActive: () => gridState.active,
   };

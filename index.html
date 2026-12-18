@@ -123,20 +123,30 @@
           </div>
 
           <div class="grid-tb-mid">
-            <div class="tab-pills" title="Granular candle timeframe">
-              <button class="tab-btn active" data-grid-tf="1M_30" type="button" title="Zoomed-in last 45 one-minute candles">1m (45m)</button>
-              <button class="tab-btn" data-grid-tf="1M_LIVE" type="button" title="Full today 1-minute session since 9:30 AM">1m (1D)</button>
-              <button class="tab-btn" data-grid-tf="1D" type="button" title="5-minute intraday session">5m</button>
-              <button class="tab-btn" data-grid-tf="15M" type="button" title="15-minute 2-day candles">15m</button>
+            <div class="tab-pills" title="Candle bar interval">
+              <button class="tab-btn active" data-grid-tf="1M_LIVE" type="button" title="1-minute candlesticks for the selected trading day">1m</button>
+              <button class="tab-btn" data-grid-tf="1D" type="button" title="5-minute candlesticks">5m</button>
+              <button class="tab-btn" data-grid-tf="15M" type="button" title="15-minute candlesticks">15m</button>
               <button class="tab-btn" data-grid-tf="5D" type="button" title="30-minute 5-day candles">5D</button>
               <button class="tab-btn" data-grid-tf="1M" type="button" title="1-hour 1-month candles">1M</button>
             </div>
 
-            <div class="tab-pills" title="Number of strikes centered on ATM">
-              <button class="tab-btn" data-grid-strikes="5" type="button">5 Strikes</button>
-              <button class="tab-btn active" data-grid-strikes="7" type="button">7 Strikes</button>
-              <button class="tab-btn" data-grid-strikes="9" type="button">9 Strikes</button>
+            <!-- Intraday Session Date Picker & Window Slice -->
+            <div id="gridDateControls" class="grid-date-controls" title="Inspect 1m/5m/15m candles on any past trading day (e.g. yesterday)">
+              <button id="btnGridPrevDay" class="icon-btn xs" type="button" title="Previous trading day (skips weekends)">◀</button>
+              <input id="gridDateInput" type="date" class="date-input-sm mono" aria-label="Session date" />
+              <button id="btnGridNextDay" class="icon-btn xs" type="button" title="Next trading day">▶</button>
+              <button id="btnGridToday" class="chip-btn active" type="button" title="Jump back to Today (Live)">Today</button>
+              <select id="gridWindowSelect" class="select-input sm" title="Quick zoom to a part of the trading day (you can still drag &amp; scroll freely!)">
+                <option value="last45">Jump: Last 50m</option>
+                <option value="open">Jump: Open (9:30–11)</option>
+                <option value="midday">Jump: Midday (11–2)</option>
+                <option value="close">Jump: Power Hr (2–4)</option>
+                <option value="full">Jump: Full Day</option>
+              </select>
             </div>
+
+            <button id="btnGridCenterAtm" class="chip-btn" type="button" title="Scroll Calls &amp; Puts ladder back to ATM strike">⌖ Center ATM</button>
           </div>
 
           <div class="grid-tb-right">
@@ -177,22 +187,24 @@
 
       <!-- 3-Column Synchronized Radar: CALLS (Left) | UNDERLYING STOCK (Center) | PUTS (Right) -->
       <div class="strike-radar">
-        <!-- Left Column: CALLS -->
+        <!-- Left Column: CALLS (Scroll-synced ~19-strike ladder) -->
         <div class="radar-col">
           <div class="radar-col-hdr calls">
             <span>CALLS</span>
-            <span class="muted-mini">High Strike ↑ · Low Strike ↓</span>
+            <span id="gridStrikeCountTag" class="muted-mini">19 strikes · scroll</span>
           </div>
-          <div id="gridCallsCol" class="mini-charts-stack"></div>
+          <div id="gridCallsScroll" class="strike-scroll-pane">
+            <div id="gridCallsCol" class="mini-charts-stack"></div>
+          </div>
         </div>
 
-        <!-- Center Column: UNDERLYING STOCK (Sticky) -->
+        <!-- Center Column: UNDERLYING STOCK (Pinned) -->
         <div class="radar-center">
           <div class="card radar-stock-card">
             <div class="radar-stock-hdr">
               <div>
                 <h2 id="gridStockTitle">SIM Underlying</h2>
-                <span id="gridTimeLabel" class="muted-mini mono">5D</span>
+                <span id="gridTimeLabel" class="muted-mini mono">1m</span>
               </div>
               <div class="radar-stock-vals">
                 <strong id="gridStockPrice" class="mono">$100.00</strong>
@@ -202,8 +214,20 @@
             <div class="canvas-wrap radar-stock-wrap">
               <canvas id="gridStockCanvas"></canvas>
             </div>
-            <div class="radar-stock-foot muted-mini">
-              Solid candles = real OPRA prints · Hollow candles = BS estimate on quiet minutes · Hover any chart for synced O/H/L/C!
+
+            <!-- Interactive Time Range Scrubber & Zoom Bar -->
+            <div class="scrubber-bar">
+              <div class="scrubber-top">
+                <span id="gridZoomLabel" class="mono muted-mini">Drag any chart to pan · Scroll here to zoom</span>
+                <div class="scrubber-btns">
+                  <button id="btnGridZoomIn" class="icon-btn xs" type="button" title="Zoom in (fewer, wider candles)">+</button>
+                  <button id="btnGridZoomOut" class="icon-btn xs" type="button" title="Zoom out (more candles)">−</button>
+                  <button id="btnGridZoomFit" class="chip-btn" type="button" title="Show entire session">Fit All</button>
+                </div>
+              </div>
+              <div class="scrubber-canvas-wrap" title="Drag highlighted window to pan, or drag its edges to zoom">
+                <canvas id="gridScrubberCanvas"></canvas>
+              </div>
             </div>
           </div>
 
@@ -211,7 +235,7 @@
           <div class="card radar-lev-card">
             <div class="card-header" style="margin-bottom:8px">
               <h2>Strike Leverage — Calls vs. Puts (% Move)</h2>
-              <span class="muted-mini">Synced to crosshair</span>
+              <span class="muted-mini">Click strike to scroll ladder</span>
             </div>
             <div class="lev-legend">
               <span class="calls-hdr">← CALLS %</span>
@@ -222,13 +246,15 @@
           </div>
         </div>
 
-        <!-- Right Column: PUTS -->
+        <!-- Right Column: PUTS (Scroll-synced 1-to-1 with Calls) -->
         <div class="radar-col">
           <div class="radar-col-hdr puts">
             <span>PUTS</span>
-            <span class="muted-mini">High Strike ↑ · Low Strike ↓</span>
+            <span class="muted-mini">Synced with Calls ⇅</span>
           </div>
-          <div id="gridPutsCol" class="mini-charts-stack"></div>
+          <div id="gridPutsScroll" class="strike-scroll-pane">
+            <div id="gridPutsCol" class="mini-charts-stack"></div>
+          </div>
         </div>
       </div>
     </section>
